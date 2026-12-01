@@ -27,4 +27,6 @@ KeystrokeSimulator는 화면 픽셀/영역을 감시해 키 입력을 실행하�
 - 빠른 정적 검증: `uv run -m scripts.verify --static-only`
 - 로컬 훅: `uv run pre-commit run --all-files` (설치는 `uv run pre-commit install`로 pre-commit·commit-msg 훅을 함께 건다. commit-msg 훅은 커밋 제목 `type: [영역] 설명` 형식을 검사한다)
 - 실제 OS hook, 화면 캡처, GUI 흐름 영향이 있을 때만 [`tests/E2E_TESTPLAN.md`](tests/E2E_TESTPLAN.md)의 관련 항목을 추가로 확인한다.
+- 새 테스트는 공개 동작과 순수 함수 기준으로 쓴다. private 속성·메서드 접근(`obj._x`)과 문자열 patch 경로(`patch("app.x.y.z")`)를 새로 늘리지 않는다. OS 경계(listener·tap·오디오 장치·화면 캡처·키 주입)처럼 mock 외에 방법이 없는 곳만 예외다.
+- 동작을 보존하는 리팩터인데 기존 테스트를 고쳐야 하면 구현 결합 신호로 보고, 결과에 어떤 테스트를 왜 고쳤는지 남긴다.
 - 검증을 일부만 실행했으면 이유와 재현 명령을 결과에 남긴다.
