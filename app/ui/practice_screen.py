@@ -81,8 +81,8 @@ def key_name(event: QKeyEvent) -> str:
 
 
 class _Swatch(QWidget):
-    def __init__(self, color: str, size: int) -> None:
-        super().__init__()
+    def __init__(self, color: str, size: int, parent: QWidget) -> None:
+        super().__init__(parent)
         self.color = QColor(color)
         self.setFixedSize(size, size)
 
@@ -98,8 +98,8 @@ class _Swatch(QWidget):
 class GaugeWidget(QWidget):
     """칸이 같은 간격으로 놓인 게이지. 가리면 덮개 색 하나로 칠한다."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
         self.value = GAUGE_CELLS
         self.hidden = False
         pitch = CELL_SIZE + CELL_GAP
@@ -157,20 +157,26 @@ class PracticeWindow(QWidget):
         self._export_timer = QTimer(self, singleShot=True, interval=200)
         self._export_timer.timeout.connect(self.export_coords)
 
-        self.patches = [_Swatch(PATCH_OFF_COLOR, PATCH_SIZE) for _ in PATCH_ON_COLORS]
+        # 자식 위젯은 모두 만들 때 부모(self)를 준다. 부모 없이 만들어 레이아웃으로만
+        # 붙이면 PySide 종료 정리가 창과 버튼을 각각 지워 종료 시 segfault가 난다.
+        self.patches = [
+            _Swatch(PATCH_OFF_COLOR, PATCH_SIZE, self) for _ in PATCH_ON_COLORS
+        ]
         self.patch_buttons: list[QPushButton] = []
         patch_row = QGridLayout()
         for i, swatch in enumerate(self.patches):
-            button = QPushButton(txt("Patch {n} on/off", "패치 {n} 켜기/끄기", n=i + 1))
+            button = QPushButton(
+                txt("Patch {n} on/off", "패치 {n} 켜기/끄기", n=i + 1), self
+            )
             button.clicked.connect(lambda _=False, n=i + 1: self._toggle_patch(n))
             self.patch_buttons.append(button)
             patch_row.addWidget(swatch, 0, i, Qt.AlignmentFlag.AlignCenter)
             patch_row.addWidget(button, 1, i)
 
-        self.gauge = GaugeWidget()
-        self.btn_minus = QPushButton("−")
-        self.btn_plus = QPushButton("+")
-        self.btn_hide = QPushButton(txt("Hide/show", "가리기/보이기"))
+        self.gauge = GaugeWidget(self)
+        self.btn_minus = QPushButton("−", self)
+        self.btn_plus = QPushButton("+", self)
+        self.btn_hide = QPushButton(txt("Hide/show", "가리기/보이기"), self)
         self.btn_minus.clicked.connect(lambda: self._set_gauge(self.state.gauge - 1))
         self.btn_plus.clicked.connect(lambda: self._set_gauge(self.state.gauge + 1))
         self.btn_hide.clicked.connect(self._toggle_hidden)
@@ -180,22 +186,23 @@ class PracticeWindow(QWidget):
             gauge_row.addWidget(button)
         gauge_row.addStretch(1)
 
-        self.status = QLabel()
+        self.status = QLabel(self)
         self.help = QLabel(
             txt(
                 "Change the screen with the buttons only. Every key this window"
                 " receives is listed below.",
                 "화면은 버튼으로만 바꿉니다. 이 창이 받은 키는 모두 아래에 기록됩니다.",
-            )
+            ),
+            self,
         )
-        self.key_list = QListWidget()
+        self.key_list = QListWidget(self)
 
         layout = QVBoxLayout(self)
         layout.addLayout(patch_row)
         layout.addLayout(gauge_row)
         layout.addWidget(self.status)
         layout.addWidget(self.help)
-        layout.addWidget(QLabel(txt("Received keys (seconds):", "받은 키 (초):")))
+        layout.addWidget(QLabel(txt("Received keys (seconds):", "받은 키 (초):"), self))
         layout.addWidget(self.key_list)
 
         # 키는 모두 창이 받는다. 자식이 포커스를 가지면 Space·Enter가 버튼을 누른다.
