@@ -144,6 +144,18 @@ class TestGaugeConditions(unittest.TestCase):
         self.assertEqual(self._run(proc, _hp(5)), ["Heal"])
         self.assertEqual(self._run(proc, _hp(7)), [])
 
+    def test_bool_condition_on_a_gauge_never_matches(self):
+        # 복사·직접 편집으로 bool 조건이 게이지에 걸려도 '읽힘 여부'로 판정하지 않는다.
+        proc = _processor(
+            [
+                _gauge_model(),
+                EventModel(event_name="NotHP", key_to_enter="A", conditions={"HP": False}),
+                EventModel(event_name="IsHP", key_to_enter="B", conditions={"HP": True}),
+            ]
+        )
+        self.assertEqual(self._run(proc, _hp(5)), [])
+        self.assertEqual(self._run(proc, _bar([True, False, True])), [])
+
     def test_missing_gauge_never_matches(self):
         proc = _processor(
             [

@@ -674,7 +674,10 @@ class WorkspaceModel:
         targets = [e for e in events if self._owns(e)]
         if not name or not targets:
             return
-        if name not in {e.event_name for e in self.profile.event_list}:
+        if (
+            name not in {e.event_name for e in self.profile.event_list}
+            or self._gauge_named(name) is not None
+        ):
             self.view.on_status(
                 txt(
                     "'{n}' is not in this profile, so it can only be removed.",
@@ -945,6 +948,11 @@ class WorkspaceModel:
 
     def set_condition(self, event: EventModel, name: str, state: bool) -> None:
         if event.conditions.get(name) is state:
+            return
+        if name not in event.conditions and (
+            event.is_gauge() or self._gauge_named(name) is not None
+        ):
+            # 게이지는 bool 조건 대상이 아니고, 게이지에는 bool 조건을 넣지 않는다.
             return
         event.conditions[name] = state
         self._event_changed()

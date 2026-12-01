@@ -1306,6 +1306,13 @@ class KeystrokeProcessor:
 
             visiting.add(name)
             for cond_name, expected in evt["conds"].items():
+                cond_evt = events_by_name.get(cond_name)
+                if cond_evt is not None and cond_evt.get("mode") == "gauge":
+                    # 게이지는 게이지 조건으로만 판정한다. bool 조건으로 걸리면
+                    # '읽힘 여부'가 되어 !게이지가 못 읽을 때 참이 되므로 거짓으로 둔다.
+                    visiting.discard(name)
+                    resolved[name] = False
+                    return False
                 if cond_name in events_by_name:
                     cond_value = resolve(cond_name)
                 else:

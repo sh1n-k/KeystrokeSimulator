@@ -11,7 +11,18 @@ from typing import cast
 from loguru import logger
 from PIL import Image
 
-from app.domain.models import EventModel, GaugeCondition, ProfileModel
+from app.domain.models import (
+    MAX_GAUGE_CELLS,
+    MIN_GAUGE_CELLS,
+    EventModel,
+    GaugeCondition,
+    ProfileModel,
+)
+from app.domain.gauge import (
+    GAUGE_DROP_WINDOW_MAX_MS,
+    GAUGE_DROP_WINDOW_MIN_MS,
+    gauge_condition_valid,
+)
 from app.domain.profile_events import next_available_event_name
 from app.domain.validation import normalized_event_name
 from app.domain.runtime_toggle import normalize_runtime_toggle_trigger
@@ -240,9 +251,14 @@ def _to_conditions(v: object) -> dict[str, bool]:
 def _to_optional_cells(v: object, label: str) -> int | None:
     if v is None:
         return None
-    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-        raise ValueError(f"{label} must be a non-negative integer or null")
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= MAX_GAUGE_CELLS:
+        raise ValueError(f"{label} must be an integer in 0..{MAX_GAUGE_CELLS} or null")
     return v
+
+
+def _clamped_int(v: object, default: int, lo: int, hi: int) -> int:
+    """손으로 고친 파일의 범위 밖 값은 편집 UI가 보일 수 있는 범위로 줄인다."""
+    return max(lo, min(hi, _to_int(v, default=default)))
 
 
 def _to_gauge_conditions(v: object) -> dict[str, GaugeCondition]:
@@ -259,11 +275,15 @@ def _to_gauge_conditions(v: object) -> dict[str, GaugeCondition]:
         drop = raw.get("drop")
         if drop is not None and not isinstance(drop, bool):
             raise ValueError(f"gauge condition '{key}' drop must be a boolean or null")
-        conditions[str(key)] = GaugeCondition(
+        condition = GaugeCondition(
             min_cells=_to_optional_cells(raw.get("min"), f"gauge condition '{key}' min"),
             max_cells=_to_optional_cells(raw.get("max"), f"gauge condition '{key}' max"),
             drop=drop,
         )
+        if not gauge_condition_valid(condition):
+            # 빈 조건은 게이지가 읽히기만 하면 참이 되므로 받지 않는다.
+            raise ValueError(f"gauge condition '{key}' is empty or has min > max")
+        conditions[str(key)] = condition
     return conditions
 
 
@@ -382,9 +402,18 @@ def event_from_dict(d: Mapping[str, object]) -> EventModel:
         runtime_toggle_member=bool(d.get("runtime_toggle_member", False)),
         wait_action=bool(d.get("wait_action", False)),
         gauge_end_position=_to_xy(d.get("gauge_end_position")),
-        gauge_cells=_to_int(d.get("gauge_cells", 10), default=10),
-        gauge_drop_window_ms=_to_int(d.get("gauge_drop_window_ms", 1000), default=1000),
-        gauge_drop_cells=_to_int(d.get("gauge_drop_cells", 3), default=3),
+        gauge_cells=_clamped_int(
+            d.get("gauge_cells", 10), 10, MIN_GAUGE_CELLS, MAX_GAUGE_CELLS
+        ),
+        gauge_drop_window_ms=_clamped_int(
+            d.get("gauge_drop_window_ms", 1000),
+            1000,
+            GAUGE_DROP_WINDOW_MIN_MS,
+            GAUGE_DROP_WINDOW_MAX_MS,
+        ),
+        gauge_drop_cells=_clamped_int(
+            d.get("gauge_drop_cells", 3), 3, 1, MAX_GAUGE_CELLS
+        ),
         gauge_conditions=_to_gauge_conditions(d.get("gauge_conditions")),
     )
 

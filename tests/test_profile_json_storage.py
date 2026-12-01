@@ -451,12 +451,31 @@ class TestEventRoundtrip(unittest.TestCase):
         self.assertEqual(restored.gauge_cells, 10)
         self.assertEqual(restored.gauge_conditions, {})
 
+    def test_out_of_range_gauge_numbers_are_clamped_on_load(self):
+        restored = event_from_dict(
+            {
+                "event_name": "HP",
+                "gauge_cells": 1_000_000_000,
+                "gauge_drop_window_ms": 1,
+                "gauge_drop_cells": 0,
+            }
+        )
+        self.assertEqual(
+            (restored.gauge_cells, restored.gauge_drop_window_ms, restored.gauge_drop_cells),
+            (100, 100, 1),
+        )
+        self.assertEqual(event_from_dict({"gauge_cells": 1}).gauge_cells, 2)
+
     def test_invalid_gauge_conditions_are_rejected(self):
         for bad in (
             [1],
             {"HP": True},
             {"HP": {"max": "3"}},
             {"HP": {"min": -1}},
+            {"HP": {"max": 2**31}},
+            {"HP": {}},
+            {"HP": {"maximum": 3}},
+            {"HP": {"min": 5, "max": 3}},
             {"HP": {"max": True}},
             {"HP": {"drop": "yes"}},
         ):
