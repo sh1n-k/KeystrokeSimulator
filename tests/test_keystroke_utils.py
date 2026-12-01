@@ -68,8 +68,15 @@ class TestStateUtils(unittest.TestCase):
     def test_no_tmp_file_remains(self):
         """atomic write 후 .tmp 파일 미잔존"""
         StateUtils.save_main_app_state(test="data")
-        tmp_path = StateUtils.path.with_suffix(".tmp")
+        tmp_path = StateUtils.path.with_name(StateUtils.path.name + ".tmp")
         self.assertFalse(tmp_path.exists())
+
+    def test_saved_file_is_compact_utf8_json(self):
+        StateUtils.save_main_app_state(name="전투", pos=[1, 2])
+        self.assertEqual(
+            StateUtils.path.read_text(encoding="utf-8"),
+            '{"name": "전투", "pos": [1, 2]}',
+        )
 
     def test_save_preserves_falsy_values_except_none(self):
         StateUtils.save_main_app_state(empty="", zero=0, disabled=False, missing=None)

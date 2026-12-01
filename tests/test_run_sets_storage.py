@@ -1,9 +1,11 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from app.storage.run_sets_storage import (
     CURRENT_RUN_SET_ID,
+    RUN_SETS_SCHEMA_VERSION,
     copy_run_set,
     delete_run_set,
     get_run_set,
@@ -57,6 +59,24 @@ class TestRunSetsStorage(unittest.TestCase):
         out = ellipsize_display(long_name, 18)
         self.assertEqual(len(out), 18)
         self.assertTrue(out.endswith("…"))
+
+    def test_saved_file_format(self) -> None:
+        upsert_run_set("전투", ["Rot"], self.path)
+        self.assertEqual(
+            self.path.read_text(encoding="utf-8"),
+            json.dumps(
+                {
+                    "schema_version": RUN_SETS_SCHEMA_VERSION,
+                    "sets": [{"name": "전투", "profiles": ["Rot"]}],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+        )
+        self.assertEqual(
+            [p.name for p in Path(self.tmp.name).iterdir()], ["run_sets.json"]
+        )
 
 
 if __name__ == "__main__":

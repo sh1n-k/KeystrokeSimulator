@@ -63,7 +63,11 @@ from app.storage.run_sets_storage import (
     is_current_run_set,
     upsert_run_set,
 )
-from app.storage.settings_storage import load_user_settings, save_user_settings
+from app.storage.settings_storage import (
+    USER_SETTINGS_PATH,
+    load_user_settings,
+    save_user_settings,
+)
 from app.utils.i18n import normalize_language, set_language, txt
 from app.utils.sounds import SoundPlayer
 
@@ -72,7 +76,6 @@ MAC_POLL_INTERVAL_MS = 10
 MAC_ALT_SHIFT_DEBOUNCE_SECONDS = 0.2
 # Poll-only hold filter (tap fires on chord rising edge, no hold delay).
 MAC_ALT_SHIFT_HOLD_SECONDS = 0.015
-SETTINGS_FILE = Path("user_settings.json")
 
 StatusTone = Literal["ready", "warn", "error"]
 StatusAction = Literal["permissions", "process", "workspace"]
@@ -225,7 +228,7 @@ class RunController:
         profiles_dir: Path,
         modkey_sets_path: Path,
         run_sets_path: Path,
-        settings_path: Path = SETTINGS_FILE,
+        settings_path: Path = USER_SETTINGS_PATH,
     ) -> None:
         self.host = host
         self.router = router

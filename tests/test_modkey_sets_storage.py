@@ -1,9 +1,11 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from app.storage.modkey_sets_storage import (
     DEFAULT_MODKEY_SET_NAME,
+    MODKEY_SETS_SCHEMA_VERSION,
     coerce_modification_keys,
     copy_modkey_set,
     default_modification_keys,
@@ -85,6 +87,27 @@ class TestModKeySetsStorage(unittest.TestCase):
                 }
             )
             self.assertTrue(legacy["shift"]["include_modifier"])
+
+    def test_saved_file_format(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "nested" / "modkey_sets.json"
+            keys = default_modification_keys()
+            save_modkey_sets({"전투": keys}, path)
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                json.dumps(
+                    {
+                        "schema_version": MODKEY_SETS_SCHEMA_VERSION,
+                        "sets": [
+                            {"name": "전투", "keys": coerce_modification_keys(keys)}
+                        ],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+            )
+            self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])
 
 
 if __name__ == "__main__":

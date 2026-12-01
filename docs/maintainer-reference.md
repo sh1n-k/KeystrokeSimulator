@@ -66,7 +66,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/utils/sounds.py`, `app/utils/notification_sound_packs.py` | 알림음 재생(miniaudio)과 사운드 팩 정의·선택 |
 | `app/utils/_classic_notification_sounds.py`, `app/utils/_soft_notification_sounds.py`, `app/utils/_toggle_notification_sounds.py`, `app/utils/sound_assets.py` | base64 오디오만 담은 데이터 모듈. 손으로 고치지 않는다(soft 계열은 `uv run -m scripts.generate_soft_notification_sounds`로 생성). 한 줄이 수만 자라 `.rgignore`로 ripgrep 검색에서 뺐다 |
 | `app/utils/exception_hooks.py` | 처리되지 않은 예외(메인·스레드)를 로그로 남기는 훅 |
-| `app/storage/json_objects.py` | JSON 객체를 문자열 키 dict로 바꾸는 저장소 공용 helper |
+| `app/storage/json_objects.py` | JSON 객체를 문자열 키 dict로 바꾸는 저장소 공용 helper. JSON 파일은 여기의 `write_text_atomic`(같은 디렉터리 `<이름>.tmp`에 쓰고 교체)으로 쓴다 |
 | `app/ui/tokens.py` | 툴킷과 무관한 색상·간격·아이콘 토큰 |
 | `app/ui/style.py` | Qt 스타일 적용, 상태 배지·시작 버튼 색. 일반 위젯은 플랫폼 기본 스타일과 시스템 라이트/다크를 따른다 |
 

@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 
 from app.domain.models import UserSettings
@@ -131,6 +132,18 @@ class TestUserSettingsStorage(unittest.TestCase):
             self.assertTrue(can_save)
             self.assertEqual(loaded.runtime_toggle_sound_pack, "classic")
             self.assertTrue(loaded.runtime_toggle_sound_enabled)
+
+    def test_saved_file_format(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "user_settings.json"
+            settings = UserSettings()
+            save_user_settings(settings, path)
+
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                json.dumps(asdict(settings), indent=2),
+            )
+            self.assertEqual([p.name for p in Path(td).iterdir()], [path.name])
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@ from typing import cast
 
 from loguru import logger
 
+from app.storage.json_objects import write_text_atomic
+
 
 class StateUtils:
     path = Path("./app_state.json")
@@ -15,10 +17,7 @@ class StateUtils:
         try:
             data = cls.load_main_app_state()
             data.update({k: v for k, v in kwargs.items() if v is not None})
-            tmp = cls.path.with_suffix(".tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            tmp.replace(cls.path)
+            write_text_atomic(cls.path, json.dumps(data, ensure_ascii=False))
         except Exception as e:
             logger.error(f"Save state failed: {e}")
 

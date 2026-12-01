@@ -6,6 +6,7 @@ from typing import Any, cast
 from loguru import logger
 
 from app.domain.models import UserSettings
+from app.storage.json_objects import write_text_atomic
 from app.utils.i18n import normalize_language
 from app.utils.notification_sound_packs import normalize_notification_sound_pack
 
@@ -80,4 +81,4 @@ def load_user_settings(path: Path = USER_SETTINGS_PATH) -> tuple[UserSettings, b
 def save_user_settings(
     settings: UserSettings, path: Path = USER_SETTINGS_PATH
 ) -> None:
-    path.write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
+    write_text_atomic(path, json.dumps(asdict(settings), indent=2))

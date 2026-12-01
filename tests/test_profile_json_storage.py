@@ -19,6 +19,7 @@ from app.storage.profile_storage import (
     list_profile_names,
     load_profile,
     load_profile_favorites,
+    profile_to_dict,
     raw_profile_has_unused_data,
     rename_profile_files,
     save_profile,
@@ -325,6 +326,29 @@ class TestListProfileNames(unittest.TestCase):
             prof_dir = Path(td)
             names = list_profile_names(prof_dir)
             self.assertEqual(names, [])
+
+    def test_leftover_tmp_file_is_not_listed(self):
+        """원자적 쓰기 임시 파일(X.json.tmp)은 목록에 잡히지 않는다"""
+        with tempfile.TemporaryDirectory() as td:
+            prof_dir = Path(td)
+            (prof_dir / "Ghost.json.tmp").write_text("{}", encoding="utf-8")
+            save_profile(
+                prof_dir, ProfileModel(name="Alpha", event_list=[]), name="Alpha"
+            )
+            self.assertEqual(list_profile_names(prof_dir), ["Alpha"])
+            self.assertFalse((prof_dir / "Alpha.json.tmp").exists())
+
+    def test_saved_file_format(self):
+        """indent 2, 비ASCII 그대로, 끝 개행 없음"""
+        with tempfile.TemporaryDirectory() as td:
+            prof_dir = Path(td)
+            profile = ProfileModel(name="전투", event_list=[])
+            path = save_profile(prof_dir, profile, name="전투")
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                json.dumps(profile_to_dict(profile), ensure_ascii=False, indent=2),
+            )
+            self.assertIn("전투", path.read_text(encoding="utf-8"))
 
 
 class TestEventRoundtrip(unittest.TestCase):

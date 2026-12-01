@@ -10,7 +10,7 @@ from typing import cast
 from loguru import logger
 
 from app.domain.models import ModificationKeys
-from app.storage.json_objects import as_object_dict
+from app.storage.json_objects import as_object_dict, write_text_atomic
 
 MODKEY_SETS_SCHEMA_VERSION = 1
 DEFAULT_MODKEY_SET_NAME = "Default"
@@ -145,11 +145,7 @@ def save_modkey_sets(
     target = Path(path) if path is not None else DEFAULT_MODKEY_SETS_PATH
     payload = _catalog_to_payload(catalog)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(target.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    tmp.replace(target)
+    write_text_atomic(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
 def list_modkey_set_names(path: Path | None = None) -> list[str]:

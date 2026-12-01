@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import cast
 
 from loguru import logger
-from app.storage.json_objects import as_object_dict
+from app.storage.json_objects import as_object_dict, write_text_atomic
 
 RUN_SETS_SCHEMA_VERSION = 1
 DEFAULT_RUN_SETS_PATH = Path("run_sets.json")
@@ -106,11 +106,7 @@ def save_run_sets(
 ) -> None:
     target = Path(path) if path is not None else DEFAULT_RUN_SETS_PATH
     payload = _catalog_to_payload(catalog)
-    tmp = target.with_suffix(".tmp")
-    tmp.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    tmp.replace(target)
+    write_text_atomic(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
 def list_run_set_names(path: Path | None = None) -> list[str]:

@@ -26,7 +26,7 @@ from app.domain.gauge import (
 from app.domain.profile_events import next_available_event_name
 from app.domain.validation import normalized_event_name
 from app.domain.runtime_toggle import normalize_runtime_toggle_trigger
-from app.storage.json_objects import as_object_dict
+from app.storage.json_objects import as_object_dict, write_text_atomic
 from app.utils.i18n import txt
 
 
@@ -697,8 +697,9 @@ def save_profile(
     _ensure_profile_defaults(profile)
 
     path = _json_path(profiles_dir, prof_name)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(profile_to_dict(profile), f, ensure_ascii=False, indent=2)
+    write_text_atomic(
+        path, json.dumps(profile_to_dict(profile), ensure_ascii=False, indent=2)
+    )
     signature = _profile_file_signature(path)
     if signature is not None:
         _PROFILE_META_CACHE[path] = (
