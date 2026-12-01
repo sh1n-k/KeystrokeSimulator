@@ -426,6 +426,84 @@ class TestEditing(WorkspaceWindowCase):
         self.assertFalse(overlay.isVisible())
         self.assertIsNone(detail.current.gauge_end_position)
 
+    def test_gauge_results_from_worker_thread_run_on_main_thread(self) -> None:
+        # 선택 창 화면과 점 위치 확인 결과는 작업 스레드에서 시그널로 넘어와
+        # 메인 스레드에서 처리된다(시그널은 상세 패널 공통 기반 클래스에 있다).
+        import threading
+
+        from app.engine.gauge_probe import GaugeProbe
+
+        detail = self.ws.detail
+        meta = detail.metaObject()
+        for sig in ("gauge_probe_done(PyObject,PyObject)", "gauge_picker_ready(PyObject,PyObject)"):
+            self.assertGreaterEqual(meta.indexOfSignal(sig), 0, sig)
+
+        with patch("app.ui.capture_hud.CaptureHud") as hud:
+            self.ws.btn_add_gauge.click()
+        hud.call_args.kwargs["on_apply"](self._capture())
+        detail.capture_hud = None
+        workers: list[threading.Thread] = []
+
+        def wait_until(cond) -> bool:
+            for _ in range(200):
+                if cond():
+                    return True
+                QTest.qWait(10)
+            return cond()
+
+        def in_worker(fn, *args) -> None:
+            worker = threading.Thread(target=fn, args=args)
+            workers.append(worker)
+            worker.start()
+
+        screen = Image.new("RGB", (400, 200), (60, 60, 60))
+        with (
+            patch("app.ui.workspace_detail_gauge.PICKER_HIDE_DELAY_MS", 0),
+            patch(
+                "app.ui.workspace_detail_gauge.capture_primary_screen",
+                side_effect=lambda done: in_worker(done, screen),
+            ),
+        ):
+            detail.btn_gauge_end.click()
+            self.assertTrue(wait_until(lambda: detail.point_picker is not None))
+        overlay = detail.point_picker
+        assert overlay is not None
+        self.assertTrue(overlay.isVisible())
+        self.assertEqual(overlay.thread(), self.app.thread())
+        QTest.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=overlay.to_logical((190, 50)))
+        self.assertFalse(detail.window().isHidden())
+
+        probe = GaugeProbe(
+            image=Image.new("RGB", (115, 25), (5, 5, 5)),
+            origin=(88, 38),
+            states=("filled",) * 9 + ("other",),
+        )
+        from app.ui import workspace_detail_gauge
+
+        render_threads: list[threading.Thread] = []
+        real_render = workspace_detail_gauge.render_gauge_points
+
+        def spy_render(*args, **kwargs):
+            render_threads.append(threading.current_thread())
+            return real_render(*args, **kwargs)
+
+        with (
+            patch.object(
+                self.ws.model,
+                "probe_gauge",
+                side_effect=lambda e, done: (in_worker(done, probe), True)[1],
+            ),
+            patch("app.ui.workspace_detail_gauge.render_gauge_points", side_effect=spy_render),
+        ):
+            detail.btn_gauge_probe.click()
+            self.assertTrue(wait_until(lambda: not detail.lbl_gauge_probe_image.isHidden()))
+        for worker in workers:
+            worker.join(1)
+        self.assertEqual(len(workers), 2)
+        self.assertTrue(all(w is not threading.main_thread() for w in workers))
+        self.assertEqual(render_threads, [threading.main_thread()])
+        self.assertTrue(detail.btn_gauge_probe.isEnabled())
+
     def test_gauge_from_hud_then_last_cell_and_conditions(self) -> None:
         with patch("app.ui.capture_hud.CaptureHud") as hud:
             self.ws.btn_add_gauge.click()
