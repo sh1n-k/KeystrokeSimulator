@@ -367,6 +367,51 @@ class ModificationKeyHandler:
             await asyncio.sleep(min(check_interval, remaining))
 
 
+class _RepeatedErrorLog:
+    """실행 루프에서 반복되는 오류 로그를 시간으로 묶는다.
+
+    오류 메시지가 매번 달라지거나 성공과 번갈아 나도 로그 양이 사이클 수에
+    비례하지 않도록, traceback과 복구 줄을 각각 REPORT_INTERVAL_S에 한 번까지만
+    남기고 그 사이 실패는 횟수만 센다.
+    """
+
+    REPORT_INTERVAL_S = 60.0
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self._failing = False
+        self._unreported = 0
+        self._error_at: float | None = None
+        self._recovery_at: float | None = None
+
+    def _due(self, last: float | None, now: float) -> bool:
+        # 시스템 시계를 뒤로 돌린 경우(now < last)에도 다시 남길 수 있게 한다.
+        return last is None or now < last or now - last >= self.REPORT_INTERVAL_S
+
+    def _suffix(self) -> str:
+        if not self._unreported:
+            return ""
+        return f" (+{self._unreported} more failures since last report)"
+
+    def failed(self, exc: Exception, now: float) -> None:
+        self._failing = True
+        if self._due(self._error_at, now):
+            logger.opt(exception=exc).error(f"{self.label}: {exc}{self._suffix()}")
+            self._error_at = now
+            self._unreported = 0
+        else:
+            self._unreported += 1
+
+    def succeeded(self, now: float) -> None:
+        if not self._failing:
+            return
+        self._failing = False
+        if self._due(self._recovery_at, now):
+            logger.info(f"{self.label}: recovered{self._suffix()}")
+            self._recovery_at = now
+            self._unreported = 0
+
+
 class KeystrokeProcessor:
     PID_REGEX = re.compile(r"\((\d+)\)")
     # While Pass/mod is held, skip capture but poll often so release leads
@@ -807,6 +852,8 @@ class KeystrokeProcessor:
         proc_check_interval = 0.3
         backend = open_screen_backend(self.main_capture_groups)
         self._screen_backend = backend
+        mod_errors = _RepeatedErrorLog("Modifier key handling failed")
+        capture_errors = _RepeatedErrorLog("Capture failed")
         try:
             while not self._should_stop():
                 current_time = time.time()
@@ -829,9 +876,10 @@ class KeystrokeProcessor:
                 except Exception as e:
                     # 수정키 처리 실패로 실행 루프 전체가 조용히 끝나지 않게 한다.
                     # 수정키가 눌렸는지 모르는 사이클에는 키를 누르지 않고 건너뛴다.
-                    logger.error(f"Modifier key handling failed: {e}")
+                    mod_errors.failed(e, current_time)
                     await asyncio.sleep(random.uniform(*self.delays))
                     continue
+                mod_errors.succeeded(current_time)
                 if mod_active:
                     await asyncio.sleep(self.MOD_ACTIVE_POLL_INTERVAL)
                     continue
@@ -844,8 +892,9 @@ class KeystrokeProcessor:
                     if local_match_states is not None:
                         await self._apply_local_match_states(local_match_states)
                     _log_perf("processor_main_cycle", cycle_started)
+                    capture_errors.succeeded(current_time)
                 except Exception as e:
-                    logger.error(f"Capture failed: {e}")
+                    capture_errors.failed(e, current_time)
 
                 await asyncio.sleep(random.uniform(*self.delays))
         finally:

@@ -173,6 +173,58 @@ class TestMainLoopResilience(unittest.TestCase):
         backend.close.assert_called_once()
 
 
+class TestRepeatedErrorLog(unittest.TestCase):
+    def test_same_error_is_reported_once_per_interval_with_count(self):
+        errors = processor_module._RepeatedErrorLog("Capture failed")
+        with patch("app.engine.processor.logger") as log:
+            boom = RuntimeError("boom")
+            errors.failed(boom, 0.0)
+            log.opt.assert_called_once_with(exception=boom)
+            for t in range(1, 60):
+                errors.failed(RuntimeError("boom"), float(t))
+            self.assertEqual(log.opt.return_value.error.call_count, 1)
+
+            errors.failed(RuntimeError("boom"), 60.0)
+
+        self.assertEqual(log.opt.return_value.error.call_count, 2)
+        self.assertIn("+59 more failures", log.opt.return_value.error.call_args.args[0])
+
+    def test_changing_messages_do_not_log_every_cycle(self):
+        errors = processor_module._RepeatedErrorLog("Capture failed")
+        with patch("app.engine.processor.logger") as log:
+            for t in range(30):
+                errors.failed(RuntimeError(f"object at 0x{t:x}"), t * 0.1)
+
+        self.assertEqual(log.opt.return_value.error.call_count, 1)
+
+    def test_alternating_failure_and_success_is_rate_limited(self):
+        errors = processor_module._RepeatedErrorLog("Modifier key handling failed")
+        with patch("app.engine.processor.logger") as log:
+            for t in range(100):
+                errors.failed(RuntimeError("boom"), t * 0.2)
+                errors.succeeded(t * 0.2 + 0.1)
+
+        self.assertEqual(log.opt.return_value.error.call_count, 1)
+        self.assertEqual(log.info.call_count, 1)
+        self.assertIn("recovered", log.info.call_args.args[0])
+
+    def test_success_without_failure_logs_nothing(self):
+        errors = processor_module._RepeatedErrorLog("Capture failed")
+        with patch("app.engine.processor.logger") as log:
+            errors.succeeded(0.0)
+
+        log.info.assert_not_called()
+        log.opt.assert_not_called()
+
+    def test_clock_moved_back_reports_again(self):
+        errors = processor_module._RepeatedErrorLog("Capture failed")
+        with patch("app.engine.processor.logger") as log:
+            errors.failed(RuntimeError("boom"), 1000.0)
+            errors.failed(RuntimeError("boom"), 10.0)
+
+        self.assertEqual(log.opt.return_value.error.call_count, 2)
+
+
 class TestForceRelease(unittest.TestCase):
     def test_force_release_clears_tracked_keys(self):
         proc = _make_processor_stub()
