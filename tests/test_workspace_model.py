@@ -1177,6 +1177,86 @@ class TestGauge(ModelCase):
 
         self.assertEqual(model.gauge_condition_rows(potion), [("Gone", GaugeCondition(max_cells=3), None)])
 
+    def test_cells_change_rescales_conditions_in_one_undo_step(self):
+        model = self.make(
+            [
+                gauge(),
+                rule("Potion", gauge_conditions={"HP": GaugeCondition(max_cells=3)}),
+                rule("Heal", gauge_conditions={"HP": GaugeCondition(min_cells=4, max_cells=6)}),
+            ]
+        )
+        hp, potion, heal = model.profile.event_list
+
+        model.set_gauge_cells(hp, 9)
+        model.set_gauge_cells(hp, 8)
+        model.set_gauge_cells(hp, 5)
+        self.assertEqual(potion.gauge_conditions["HP"], GaugeCondition(max_cells=1))
+        self.assertEqual(heal.gauge_conditions["HP"], GaugeCondition(min_cells=2, max_cells=3))
+        self.assertIn("same ratio", self.view.statuses[-1])
+        # 연달아 바꿔도 처음 값에서 계산하므로 되돌아오면 원래 값이다.
+        model.set_gauge_cells(hp, 10)
+        self.assertEqual(potion.gauge_conditions["HP"], GaugeCondition(max_cells=3))
+        model.set_gauge_cells(hp, 5)
+        self.assertEqual(model.undo_label, "cells")
+        self.assertTrue(model.undo())
+        self.assertIsNone(model.undo_label)
+        hp, potion, _heal = model.profile.event_list
+        self.assertEqual((hp.gauge_cells, potion.gauge_conditions["HP"].max_cells), (10, 3))
+
+    def test_cells_streak_breaks_after_another_edit(self):
+        model = self.make(
+            [gauge(), rule("Potion", gauge_conditions={"HP": GaugeCondition(max_cells=3)})]
+        )
+        hp, potion = model.profile.event_list
+        model.set_gauge_cells(hp, 5)
+        model.set_gauge_condition(potion, "HP", GaugeCondition(max_cells=2))
+        model.set_gauge_cells(hp, 10)
+        self.assertEqual(potion.gauge_conditions["HP"], GaugeCondition(max_cells=4))
+
+    def test_cells_change_clamps_drop_cells(self):
+        model = self.make([gauge(gauge_drop_cells=5)])
+        (hp,) = model.profile.event_list
+        model.set_gauge_cells(hp, 3)
+        self.assertEqual(hp.gauge_drop_cells, 3)
+
+    def test_empty_color_capture_and_clear_are_undoable(self):
+        model = self.make([gauge()])
+        (hp,) = model.profile.event_list
+
+        model.set_gauge_empty(hp, capture_result(color=(200, 0, 0)))
+        self.assertIsNone(hp.gauge_empty_value)
+        self.assertIn("empty color can't be the fill color", self.view.statuses[-1])
+
+        model.set_gauge_empty(hp, capture_result(color=(60, 60, 60)))
+        self.assertEqual(hp.gauge_empty_value, (60, 60, 60))
+        self.assertEqual(model.undo_label, "empty color")
+        model.clear_gauge_empty(hp)
+        self.assertIsNone(hp.gauge_empty_value)
+        model.undo()
+        self.assertEqual(model.profile.event_list[0].gauge_empty_value, (60, 60, 60))
+
+    def test_probe_gauge_runs_off_thread_with_event_settings(self):
+        import threading
+        from unittest.mock import patch
+
+        from app.engine.gauge_probe import GaugeProbe
+
+        model = self.make([gauge(cells=4, gauge_empty_value=(60, 60, 60)), signal("S")])
+        hp, s = model.profile.event_list
+        done = threading.Event()
+        received = []
+        result = GaugeProbe(value=2)
+        with patch(
+            "app.presenters.workspace_model.run_gauge_probe", return_value=result
+        ) as run:
+            self.assertTrue(model.probe_gauge(hp, lambda p: (received.append(p), done.set())))
+            self.assertTrue(done.wait(2))
+        request = run.call_args.args[0]
+        self.assertEqual(request.points, ((100, 50), (130, 50), (160, 50), (190, 50)))
+        self.assertEqual((request.fill_rgb, request.empty_rgb), ((200, 0, 0), (60, 60, 60)))
+        self.assertEqual(received, [result])
+        self.assertFalse(model.probe_gauge(s, received.append))
+
     def test_gauges_never_join_the_hotkey_set(self):
         model = self.make([gauge(), rule("A")])
         hp, a = model.profile.event_list

@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
+from typing import Literal
 
 from app.domain.models import (
     MAX_GAUGE_CELLS,
@@ -43,6 +46,37 @@ def gauge_cell_points(start: Position, end: Position, cells: int) -> list[Positi
         (round(sx + (ex - sx) * i / step), round(sy + (ey - sy) * i / step))
         for i in range(cells)
     ]
+
+
+# 측정점 판정: 채움 색, 빈 칸 색(지정했을 때), 둘 다 아님, 캡처 밖
+CellState = Literal["filled", "empty", "other", "outside"]
+
+
+def classify_cell(
+    pixel: Sequence[int] | None,
+    fill: Sequence[int],
+    empty: Sequence[int] | None,
+) -> CellState:
+    """채움 색과 같으면 칠해짐. 빈 칸 색을 지정했으면 그 색일 때만 비어 있음이고,
+    둘 다 아니면 알 수 없는 칸이다. 지정하지 않았으면 채움 색이 아닌 칸은 비어 있음.
+
+    세 값은 같은 채널 순서여야 한다(processor는 BGR, 작업 공간 확인은 RGB).
+    """
+    if pixel is None:
+        return "outside"
+    px = tuple(pixel[:3])
+    if px == tuple(fill[:3]):
+        return "filled"
+    if empty is None or px == tuple(empty[:3]):
+        return "empty"
+    return "other"
+
+
+def gauge_value_from_states(states: Sequence[CellState]) -> int | None:
+    """칸 판정에서 게이지 값. 캡처 밖이거나 알 수 없는 칸이 있으면 None."""
+    if any(state in ("other", "outside") for state in states):
+        return None
+    return count_filled_cells([state == "filled" for state in states])
 
 
 def count_filled_cells(filled: Sequence[bool]) -> int | None:
@@ -116,6 +150,82 @@ def gauge_condition_text(name: str, condition: GaugeCondition) -> str:
     elif condition.drop is False:
         parts.append(txt("no drop", "급감 아님"))
     return " ".join(parts)
+
+
+def rescale_gauge_condition(
+    condition: GaugeCondition, old_cells: int, new_cells: int
+) -> GaugeCondition:
+    """칸 수가 바뀌어도 같은 비율(전체 = 100%)을 가리키도록 범위를 옮긴다.
+
+    범위가 넓어지지 않는 쪽으로 맞춘다(최소 올림, 최대 내림). 그래서 최소 > 최대가
+    되면 둘 다 가까운 값으로 반올림한다. 급감 여부는 그대로 둔다.
+    """
+    if old_cells <= 0 or old_cells == new_cells:
+        return condition
+
+    def scaled(value: int | None, rounding: str) -> int | None:
+        if value is None:
+            return None
+        exact = value * new_cells / old_cells
+        if rounding == "up":
+            result = math.ceil(exact - 1e-9)
+        elif rounding == "down":
+            result = math.floor(exact + 1e-9)
+        else:
+            result = math.floor(exact + 0.5)
+        return max(0, min(new_cells, result))
+
+    lo = scaled(condition.min_cells, "up")
+    hi = scaled(condition.max_cells, "down")
+    if lo is not None and hi is not None and lo > hi:
+        lo = scaled(condition.min_cells, "nearest")
+        hi = scaled(condition.max_cells, "nearest")
+    return replace(condition, min_cells=lo, max_cells=hi)
+
+
+def rescale_gauge_conditions(
+    events: Iterable[EventModel],
+    gauge_name: str,
+    old_cells: int,
+    new_cells: int,
+    base: Mapping[int, GaugeCondition] | None = None,
+) -> int:
+    """`gauge_name`을 쓰는 이벤트의 게이지 조건을 새 칸 수에 맞춘다. 바뀐 수.
+
+    `base`(id(event) → 조건)가 있으면 그 값에서 다시 계산한다. 칸 수를 여러 번
+    연달아 바꿀 때 반올림 오차가 쌓이지 않게 하기 위해서다.
+    """
+    changed = 0
+    for event in events:
+        current = event.gauge_conditions.get(gauge_name)
+        if current is None:
+            continue
+        source = base.get(id(event), current) if base is not None else current
+        updated = rescale_gauge_condition(source, old_cells, new_cells)
+        if updated != current:
+            event.gauge_conditions[gauge_name] = updated
+            changed += 1
+    return changed
+
+
+def gauge_percent_text(condition: GaugeCondition, cells: int | None) -> str:
+    """칸 범위를 퍼센트로: '≤30%', '40~60%', '≥70%'. 범위가 없으면 빈 문자열."""
+    if not cells:
+        return ""
+
+    def pct(value: int) -> str:
+        return f"{round(value * 100 / cells)}"
+
+    lo, hi = condition.min_cells, condition.max_cells
+    if lo is None and hi is None:
+        return ""
+    if lo is None:
+        return f"≤{pct(hi or 0)}%"
+    if hi is None:
+        return f"≥{pct(lo)}%"
+    if lo == hi:
+        return f"={pct(lo)}%"
+    return f"{pct(lo)}~{pct(hi)}%"
 
 
 def gauge_value_text(name: str, value: int | None, cells: int) -> str:

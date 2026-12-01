@@ -78,6 +78,9 @@ class EventModel:
     # 게이지(match_mode='gauge'): 첫 칸은 latest_position+clicked_position, 채움 색은
     # ref_pixel_value. 마지막 칸 중심의 화면 절대 좌표와 칸 수로 칸 위치를 균등 분할한다.
     gauge_end_position: Position | None = None
+    # 빈 칸 색(선택). 지정하면 모든 칸이 채움 색이나 이 색이어야 값을 읽고, 둘 다
+    # 아닌 칸이 있으면(게이지가 사라짐·가려짐·페이드) 값을 알 수 없다.
+    gauge_empty_value: ColorTuple | None = None
     gauge_cells: int = 10
     # 급감: 최근 window 동안의 최고값 - 현재값 >= cells
     gauge_drop_window_ms: int = 1000

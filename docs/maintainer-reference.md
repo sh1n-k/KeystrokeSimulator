@@ -51,7 +51,8 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/presenters/quick_capture.py` | 빠른 이벤트를 Quick 프로필 뒤에 자동 번호로 추가 |
 | `app/domain/display_text.py` | 목록 묶음 제목·설명, 조건 요약, 행 배지, 실행 창 콤보 표시 문자열 |
 | `app/domain/event_editing.py` | 이벤트 실행 불가 사유(게이지 포함), 캡처 적용·지우기, 영역 크기 보정 |
-| `app/domain/gauge.py` | 게이지 칸 좌표 균등 분할, 연속 채움 칸 수, 급감·게이지 조건 판정, 표시 문자열 |
+| `app/domain/gauge.py` | 게이지 칸 좌표 균등 분할, 칸 판정(채움·빈 칸·알 수 없음), 연속 채움 칸 수, 급감·게이지 조건 판정, 칸 수 변경 시 비율 조정, 표시 문자열 |
+| `app/engine/gauge_probe.py` | 작업 공간 "점 위치 확인": 실행과 같은 화면 백엔드·칸 판정으로 측정점을 한 번 읽는다(작업 스레드) |
 | `app/presenters/settings_form.py`, `app/ui/settings_dialog.py` | 설정 검증·저장과 설정 창 |
 | `app/presenters/modkeys_form.py`, `app/ui/modkeys_dialog.py` | 수정키 세트 편집과 편집 창 |
 | `app/ui/dialogs.py` | 보조 창 공용 위젯(`KeyCaptureEdit`) |
@@ -74,7 +75,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 - `execute_action=False` 이벤트(UI 용어: 상태)는 조건 평가에는 참여하지만 키 입력을 실행하지 않는다. `execute_action=True`는 동작이다(UI 용어). 코드 식별자(`signal`, `rule`)는 그대로 둔다.
 - `wait_action=True` 동작(UI: 키 드롭다운의 "대기")은 그룹 선택에는 참여하지만 키를 누르지 않는다. 그룹에서 선택되면 그 루프에는 아래 동작이 실행되지 않으므로, 상위 동작이 자원을 기다리는 동안 하위 동작이 끼어들지 않게 막는 데 쓴다. 대기와 `key_to_enter`는 둘 중 하나만 저장한다.
 - 화면 좌표가 없는 이벤트(`EventModel.is_screenless_input`)는 조건이 하나 이상일 때만 로드하고, raw match를 True로 둔 뒤 기존 조건 AND로 판정한다. 동작이면 키를 실행하고, 상태면 파생 상태(`is_derived_state`, 목록 배지 "파생")로서 다른 이벤트의 조건으로만 쓰인다. 공통 조건을 파생 상태 하나로 묶어 여러 동작이 참조하게 하는 용도다.
-- 게이지(`match_mode="gauge"`, UI: ＋ 게이지)는 상태 전용이다. 키·조건·단축키 묶음 설정은 실행에서 무시한다. 첫 칸(`latest_position`+`clicked_position`)과 마지막 칸(`gauge_end_position`, 화면 절대 좌표) 사이를 `gauge_cells`로 균등 분할하고, 각 칸 중심 픽셀이 채움 색(`ref_pixel_value`)과 완전히 같으면 칠해진 칸이다. 첫 칸부터 연속으로 칠해진 칸 수가 값이며, 연속이 깨지거나 칸 좌표가 캡처 밖이면 값을 알 수 없다(`None`). 시작 직후 첫 값을 읽기 전도 알 수 없다. 빈 칸 색은 보지 않으므로 바가 통째로 가려지면 0으로 읽힌다(합의된 한계).
+- 게이지(`match_mode="gauge"`, UI: ＋ 게이지)는 상태 전용이다. 키·조건·단축키 묶음 설정은 실행에서 무시한다. 첫 칸(`latest_position`+`clicked_position`)과 마지막 칸(`gauge_end_position`, 화면 절대 좌표) 사이를 `gauge_cells`로 균등 분할하고, 각 칸 중심 픽셀이 채움 색(`ref_pixel_value`)과 완전히 같으면 칠해진 칸이다. 빈 칸 색(`gauge_empty_value`, 선택)을 정했으면 칠해지지 않은 칸은 그 색과 완전히 같아야 하고, 둘 다 아닌 칸이 하나라도 있으면 값을 알 수 없다(게이지가 사라지거나 가려지거나 페이드 중). 빈 칸 색이 없으면 채움 색이 아닌 칸은 모두 빈 칸이라, 바가 통째로 사라지면 0으로 읽힌다. 첫 칸부터 연속으로 칠해진 칸 수가 값이며, 연속이 깨지거나 칸 좌표가 캡처 밖이면 값을 알 수 없다(`None`). 시작 직후 첫 값을 읽기 전도 알 수 없다. 칸 판정은 `classify_cell`/`gauge_value_from_states` 하나를 processor와 점 위치 확인이 함께 쓴다.
 - 게이지 조건(`gauge_conditions`)은 `_resolve_effective_states`에서 기존 조건과 AND로 판정한다. 값을 모르면 그 게이지를 쓰는 조건은 모두 거짓이다(`drop=False` 포함). 프로필에 없는 게이지를 가리키는 조건도 거짓이다. 게이지 이름은 bool 조건(`conditions`) 후보가 아니며, 복사·직접 편집으로 bool 조건이 게이지를 가리키면 그 조건은 늘 거짓이다(읽힘 여부로 판정하면 `!게이지`가 못 읽을 때 참이 된다). 알려진 한계: 게이지 조건으로 켜지는 파생 상태를 다른 이벤트가 꺼짐(`False`) 조건으로 쓰면, 게이지를 못 읽을 때 파생 상태가 거짓이라 그 조건은 참이 된다(알 수 없음을 파생 상태로 전파하지 않는다).
 - 급감은 게이지마다 하나(`gauge_drop_window_ms`, `gauge_drop_cells`)다. 최근 창 안의 최고값(알 수 없는 프레임 제외) − 현재값 ≥ 칸 수면 참이고, 최고값이 창에서 빠질 때까지 참으로 남는다. 쿨다운이 없으므로 그동안 긴급 동작이 매 루프 다시 눌린다(합의된 동작). 회복(값 증가)은 급감이 아니다.
 - 게이지 값은 캡처 그룹 평가 중에 모아 두고, 한 사이클의 모든 그룹을 읽었을 때만 반영한다(`_gauge_pending` → `_commit_gauge_readings`). 값이 바뀔 때만 `on_gauge_values` 콜백을 processor 스레드에서 부르며, `RunController`가 `router.post`로 메인 스레드에 넘겨 실행 창에 보인다. 중지했거나 다른 processor로 바뀐 뒤 도착한 값은 버린다.
@@ -87,7 +88,8 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 
 - 프로필의 canonical 저장 형식은 `profiles/*.json`이다.
 - `held_screenshot`은 base64 PNG로 저장한다.
-- 이벤트의 게이지 필드(`gauge_end_position`, `gauge_cells`, `gauge_drop_window_ms`, `gauge_drop_cells`)와 `gauge_conditions`(`{게이지 이름: {"min": int|null, "max": int|null, "drop": bool|null}}`)는 모든 이벤트에 저장한다. 없으면 기본값으로 읽고, 범위 밖 숫자(칸 수 2~100, 급감 창 100~10000ms, 급감 칸 1~100)는 범위 안으로 줄여 읽는다. `gauge_conditions`의 칸 범위가 0~100 밖이거나 형식이 틀린 이벤트는 `conditions`와 같이 그 이벤트만 무시하고 `load_ignored_invalid_data`를 켠다. 이름 변경·삭제·복사·다른 프로필 복사·되돌리기·다중 프로필 네임스페이스는 `conditions`와 같은 경로에서 `gauge_conditions` 키도 함께 바꾼다.
+- 작업 공간에서 게이지 칸 수를 바꾸면 그 게이지를 쓰는 게이지 조건을 같은 비율로 옮긴다(`rescale_gauge_conditions`: 최소 올림·최대 내림, 뒤집히면 반올림). 스핀박스로 연달아 바꾸는 동안은 처음 값에서 다시 계산하고 되돌리기 한 단계로 묶는다. 급감 기준 칸 수는 새 칸 수를 넘지 않게 줄인다.
+- 이벤트의 게이지 필드(`gauge_end_position`, `gauge_empty_value`, `gauge_cells`, `gauge_drop_window_ms`, `gauge_drop_cells`)와 `gauge_conditions`(`{게이지 이름: {"min": int|null, "max": int|null, "drop": bool|null}}`)는 모든 이벤트에 저장한다. 없으면 기본값으로 읽고, 범위 밖 숫자(칸 수 2~100, 급감 창 100~10000ms, 급감 칸 1~100)는 범위 안으로 줄여 읽는다. `gauge_conditions`의 칸 범위가 0~100 밖이거나 형식이 틀린 이벤트는 `conditions`와 같이 그 이벤트만 무시하고 `load_ignored_invalid_data`를 켠다. 이름 변경·삭제·복사·다른 프로필 복사·되돌리기·다중 프로필 네임스페이스는 `conditions`와 같은 경로에서 `gauge_conditions` 키도 함께 바꾼다.
 - 이벤트의 `conditions`는 작업 공간 목록 표시 순서(상태 → 그룹별 동작 → 그룹 없는 동작, 묶음 안은 `(priority, name)`)로 정렬해 저장한다. 작업 공간 편집(`WorkspaceModel._changed`)과 다른 프로필로 복사할 때 `sort_conditions_by_display_order`를 적용한다. 변경 감지 fingerprint는 조건 순서를 보지 않으므로 순서만 다른 기존 파일은 다음 실제 편집 때 정렬된다.
 - 알 수 없는 JSON 항목은 로딩 실패로 앱 전체를 중단시키지 않으며, 손상된 원본을 자동 덮어쓰지 않는다.
   - `load_profile`은 읽을 수 없는 파일을 빈 프로필로 돌려주므로, 불러와 다시 쓰는 곳은 `profile_file_problem`과 `load_ignored_invalid_data`를 먼저 확인한다.

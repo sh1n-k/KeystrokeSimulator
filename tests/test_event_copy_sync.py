@@ -33,6 +33,7 @@ class TestEventCopySync(unittest.TestCase):
         evt.runtime_toggle_member = True
         evt.wait_action = True
         evt.gauge_end_position = (300, 200)
+        evt.gauge_empty_value = (60, 60, 60)
         evt.gauge_cells = 7
         evt.gauge_drop_window_ms = 800
         evt.gauge_drop_cells = 2

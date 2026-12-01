@@ -58,6 +58,14 @@ COND_INACTIVE_FG = "#7A2820"
 CAPTURE_BORDER = "#FF2D55"
 CAPTURE_BORDER_WIDTH = 2
 
+# Gauge point check crosshairs drawn over a game screenshot. Saturated like
+# the capture border so they read on any scene (state → color).
+GAUGE_POINT_COLORS = {
+    "filled": "#30D158",  # fill color
+    "empty": "#FFFFFF",   # empty (empty color, or not the fill color)
+    "other": CAPTURE_BORDER,  # neither: the gauge can't be read
+}
+
 
 # ---------------------------------------------------------------------------
 # Spacing — 4px base grid (use these for margins and spacing)

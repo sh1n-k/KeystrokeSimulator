@@ -61,6 +61,7 @@ _EVENT_KEYS = frozenset(
         "wait_action",
         "held_screenshot",
         "gauge_end_position",
+        "gauge_empty_value",
         "gauge_cells",
         "gauge_drop_window_ms",
         "gauge_drop_cells",
@@ -355,6 +356,7 @@ def event_to_dict(evt: EventModel) -> dict[str, object]:
         "wait_action": bool(evt.wait_action),
         "held_screenshot": held_payload,
         "gauge_end_position": list(evt.gauge_end_position or []) or None,
+        "gauge_empty_value": list(evt.gauge_empty_value or []) or None,
         "gauge_cells": int(evt.gauge_cells),
         "gauge_drop_window_ms": int(evt.gauge_drop_window_ms),
         "gauge_drop_cells": int(evt.gauge_drop_cells),
@@ -402,6 +404,7 @@ def event_from_dict(d: Mapping[str, object]) -> EventModel:
         runtime_toggle_member=bool(d.get("runtime_toggle_member", False)),
         wait_action=bool(d.get("wait_action", False)),
         gauge_end_position=_to_xy(d.get("gauge_end_position")),
+        gauge_empty_value=_to_rgba(d.get("gauge_empty_value")),
         gauge_cells=_clamped_int(
             d.get("gauge_cells", 10), 10, MIN_GAUGE_CELLS, MAX_GAUGE_CELLS
         ),

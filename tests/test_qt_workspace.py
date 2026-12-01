@@ -9,7 +9,7 @@ from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QSpinBox, QWidget
+from PySide6.QtWidgets import QLabel, QSpinBox, QWidget
 
 from tests.qt_support import qt_app
 from tests.test_capture_controller import FakeCapturer
@@ -380,6 +380,31 @@ class TestEditing(WorkspaceWindowCase):
         hud.call_args.kwargs["on_apply"](self._capture(position=(190, 50)))
         self.assertEqual(hp.gauge_end_position, (190, 50))
         self.assertEqual(detail.lbl_gauge_end.text(), "(100, 50) → (190, 50)")
+
+        # 점 위치 확인: 측정 결과를 십자선 미리보기와 값으로 보인다.
+        from app.engine.gauge_probe import GaugeProbe
+
+        probe = GaugeProbe(
+            image=Image.new("RGB", (115, 25), (5, 5, 5)),
+            origin=(88, 38),
+            states=("filled",) * 9 + ("other",),
+            value=None,
+        )
+        with patch.object(
+            self.ws.model, "probe_gauge", side_effect=lambda e, done: (done(probe), True)[1]
+        ):
+            detail.btn_gauge_probe.click()
+            self.app.processEvents()
+        self.assertFalse(detail.lbl_gauge_probe_image.isHidden())
+        self.assertIn("HP ?/10", detail.lbl_gauge_probe.text())
+        self.assertIn("cell 10", detail.lbl_gauge_probe.text())
+        detail.capture_hud = None  # 앞의 (가짜) HUD가 닫혔다
+        with patch("app.ui.capture_hud.CaptureHud") as hud:
+            detail.btn_gauge_empty.click()
+        hud.call_args.kwargs["on_apply"](self._capture(color=(60, 60, 60)))
+        self.assertEqual(hp.gauge_empty_value, (60, 60, 60))
+        self.assertEqual(detail.lbl_gauge_empty.text(), "60,60,60")
+        self.assertTrue(detail.lbl_gauge_probe_image.isHidden())  # 설정이 바뀌면 결과를 숨긴다
         self.assertTrue(detail.lbl_issues.isHidden())
 
         detail.spin_gauge_cells.setValue(5)
@@ -416,14 +441,23 @@ class TestEditing(WorkspaceWindowCase):
         saved = next(e for e in self.saved() if e.event_name == "loose")
         self.assertEqual(saved.gauge_conditions, loose.gauge_conditions)
 
-        # 칸 수를 줄여 범위를 넘은 저장값은 잘리지 않고 경고와 함께 보인다.
-        self.ws.model.set_gauge_cells(hp, 3)
+        percent = table.cellWidget(0, 1).findChild(QLabel, "gauge_percent")
+        self.assertEqual(percent.text(), "≤80%")
+
+        # 칸 수를 바꾸면 조건이 같은 비율로 옮겨진다(5칸의 ≤4 → 3칸의 ≤2).
         self.ws.tree.select([hp])
+        detail.spin_gauge_cells.setValue(3)
+        self.assertEqual(loose.gauge_conditions["HP"].max_cells, 2)
+        self.assertIn("same ratio", self.ws.lbl_status.text())
+        # 파일을 직접 고쳐 범위를 넘은 값은 잘리지 않고 경고와 함께 보인다.
+        hp.gauge_cells = 2
         self.ws.tree.select([loose])
         lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
-        self.assertEqual(hi.value(), 4)
+        self.assertEqual(hi.value(), 2)
+        hp.gauge_cells = 1
+        self.ws.tree.select([hp])
+        self.ws.tree.select([loose])
         self.assertEqual(table.item(0, 0).text(), "HP ⚠")
-        self.assertEqual(loose.gauge_conditions["HP"].max_cells, 4)
 
         table.cellWidget(0, 3).click()
         self.assertEqual(loose.gauge_conditions, {})

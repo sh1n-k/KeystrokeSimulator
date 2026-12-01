@@ -50,6 +50,8 @@ def _mutated_event(field_name: str) -> EventModel:
         evt.wait_action = True
     elif field_name == "gauge_end_position":
         evt.gauge_end_position = (50, 60)
+    elif field_name == "gauge_empty_value":
+        evt.gauge_empty_value = (60, 60, 60)
     elif field_name == "gauge_cells":
         evt.gauge_cells = 5
     elif field_name == "gauge_drop_window_ms":

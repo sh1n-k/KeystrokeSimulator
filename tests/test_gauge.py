@@ -154,6 +154,57 @@ class TestGaugeReferences(unittest.TestCase):
         self.assertNotIn("MP", copy.gauge_conditions)
 
 
+class TestGaugeEmptyColorAndRescale(unittest.TestCase):
+    def test_classify_cell(self):
+        from app.domain.gauge import classify_cell, gauge_value_from_states
+
+        fill, empty = (200, 0, 0), (60, 60, 60)
+        self.assertEqual(classify_cell((200, 0, 0), fill, empty), "filled")
+        self.assertEqual(classify_cell((60, 60, 60), fill, empty), "empty")
+        self.assertEqual(classify_cell((10, 10, 10), fill, empty), "other")
+        self.assertEqual(classify_cell((10, 10, 10), fill, None), "empty")
+        self.assertEqual(classify_cell(None, fill, None), "outside")
+        self.assertEqual(gauge_value_from_states(["filled", "filled", "empty"]), 2)
+        self.assertIsNone(gauge_value_from_states(["filled", "other", "empty"]))
+        self.assertIsNone(gauge_value_from_states(["outside", "empty"]))
+
+    def test_rescale_keeps_ratio_without_widening(self):
+        from app.domain.gauge import rescale_gauge_condition as rs
+
+        self.assertEqual(rs(GaugeCondition(max_cells=3), 10, 5), GaugeCondition(max_cells=1))
+        self.assertEqual(
+            rs(GaugeCondition(min_cells=4, max_cells=6), 10, 5), GaugeCondition(min_cells=2, max_cells=3)
+        )
+        self.assertEqual(rs(GaugeCondition(min_cells=7), 10, 20), GaugeCondition(min_cells=14))
+        # 최소 올림·최대 내림으로 뒤집히면 둘 다 반올림한다.
+        self.assertEqual(
+            rs(GaugeCondition(min_cells=5, max_cells=5), 10, 3), GaugeCondition(min_cells=2, max_cells=2)
+        )
+        self.assertEqual(rs(GaugeCondition(drop=True), 10, 5), GaugeCondition(drop=True))
+
+    def test_percent_text(self):
+        from app.domain.gauge import gauge_percent_text
+
+        self.assertEqual(gauge_percent_text(GaugeCondition(max_cells=3), 10), "≤30%")
+        self.assertEqual(gauge_percent_text(GaugeCondition(min_cells=4, max_cells=6), 10), "40~60%")
+        self.assertEqual(gauge_percent_text(GaugeCondition(min_cells=1), 3), "≥33%")
+        self.assertEqual(gauge_percent_text(GaugeCondition(drop=True), 10), "")
+        self.assertEqual(gauge_percent_text(GaugeCondition(max_cells=3), None), "")
+
+    def test_render_gauge_points(self):
+        from PIL import Image
+
+        from app.domain.capture_render import render_gauge_points
+
+        image = Image.new("RGB", (40, 10), (0, 0, 0))
+        shown = render_gauge_points(
+            image, [(5, 5), (35, 5)], ["filled", "outside"], {"filled": "#00ff00"}, 200
+        )
+        self.assertEqual(shown.size, (160, 40))  # 4배
+        self.assertEqual(shown.getpixel((5 * 4 + 2, 5 * 4 + 2)), (0, 255, 0))
+        self.assertEqual(shown.getpixel((35 * 4 + 2, 5 * 4 + 2)), (0, 0, 0))
+
+
 class TestGaugeDisplay(unittest.TestCase):
     def setUp(self):
         set_language("en")

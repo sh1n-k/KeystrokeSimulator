@@ -86,6 +86,58 @@ class TestGaugeRead(unittest.TestCase):
         self.assertIsNone(self.proc._read_gauge(make_image_frame(50, 1), self.evt))
 
 
+class TestGaugeEmptyColor(unittest.TestCase):
+    EMPTY_BGR = (90, 90, 90)
+
+    def _bar_with_empty(self, filled, hidden=()):
+        frame = make_image_frame(91, 1, (5, 5, 5))  # 게이지가 없으면 보이는 배경
+        for i in range(10):
+            if i in hidden:
+                continue
+            set_frame_pixel(frame, i * 10, 0, RED_BGR if i < filled else self.EMPTY_BGR)
+        return frame
+
+    def test_value_needs_fill_or_empty_color_on_every_cell(self):
+        proc = _processor([_gauge_model(gauge_empty_value=(90, 90, 90))])
+        evt = proc.event_data_list[0]
+        self.assertEqual(evt["gauge_empty_bgr"], (90, 90, 90))
+        self.assertEqual(proc._read_gauge(self._bar_with_empty(4), evt), 4)
+        # 게이지가 사라짐(배경만 보임)·일부 가림 → 알 수 없음
+        self.assertIsNone(proc._read_gauge(make_image_frame(91, 1, (5, 5, 5)), evt))
+        self.assertIsNone(proc._read_gauge(self._bar_with_empty(8, hidden={6}), evt))
+
+    def test_gauge_disappearing_is_not_a_drop(self):
+        proc = _processor(
+            [
+                _gauge_model(gauge_empty_value=(90, 90, 90)),
+                EventModel(
+                    event_name="Emergency",
+                    key_to_enter="A",
+                    gauge_conditions={"HP": GaugeCondition(drop=True)},
+                ),
+                EventModel(
+                    event_name="Potion",
+                    key_to_enter="B",
+                    gauge_conditions={"HP": GaugeCondition(max_cells=3)},
+                ),
+            ]
+        )
+        run = TestGaugeConditions._run
+        clock = [10.0]
+        with patch("app.engine.processor.time.monotonic", side_effect=lambda: clock[0]):
+            self.assertEqual(run(self, proc, self._bar_with_empty(10)), [])
+            clock[0] += 0.2
+            self.assertEqual(run(self, proc, make_image_frame(91, 1, (5, 5, 5))), [])
+            self.assertIsNone(proc.gauge_values["HP"])
+            clock[0] += 0.2
+            self.assertEqual(run(self, proc, self._bar_with_empty(10)), [])
+
+    def test_without_empty_color_disappearing_reads_zero(self):
+        # 빈 칸 색이 없으면 예전처럼 사라진 게이지를 0으로 읽는다(문서화된 한계).
+        proc = _processor([_gauge_model()])
+        self.assertEqual(proc._read_gauge(make_image_frame(91, 1, (5, 5, 5)), proc.event_data_list[0]), 0)
+
+
 class TestGaugeConditions(unittest.TestCase):
     def _run(self, proc, frame):
         pressed = []

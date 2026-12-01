@@ -16,11 +16,13 @@ from loguru import logger
 from PIL import Image
 
 from app.domain.gauge import (
-    count_filled_cells,
+    CellState,
+    classify_cell,
     drop_detected,
     gauge_cell_points,
     gauge_condition_matches,
     gauge_start_position,
+    gauge_value_from_states,
 )
 from app.domain.models import EventModel, GaugeCondition, ModificationKeys, UserSettings
 from app.engine.screen_backend import (
@@ -164,6 +166,7 @@ class EventData(TypedDict):
     # 게이지: 칸 중심 좌표(center 기준 상대), 채움 색, 칸 수, 급감 기준
     gauge_points: NotRequired[list[tuple[int, int]]]
     gauge_bgr: NotRequired[Pixel]
+    gauge_empty_bgr: NotRequired[Pixel]
     gauge_cells: NotRequired[int]
     gauge_window_s: NotRequired[float]
     gauge_drop_cells: NotRequired[int]
@@ -897,7 +900,7 @@ class KeystrokeProcessor:
         left = min(x for x, _ in points)
         top = min(y for _, y in points)
         ref_rgb = e.ref_pixel_value[:3]
-        return {
+        data: EventData = {
             "name": e.event_name or "Unknown",
             "mode": "gauge",
             "invert": False,
@@ -923,6 +926,10 @@ class KeystrokeProcessor:
             "gauge_window_s": max(0, int(e.gauge_drop_window_ms)) / 1000.0,
             "gauge_drop_cells": int(e.gauge_drop_cells),
         }
+        empty = e.gauge_empty_value
+        if empty is not None and len(empty) >= 3:
+            data["gauge_empty_bgr"] = (int(empty[2]), int(empty[1]), int(empty[0]))
+        return data
 
     # ------------------------------------------------------------------
     # 게이지 상태. 값 읽기는 캡처 그룹 평가 중에 모아 두고, 사이클 전체를
@@ -937,18 +944,20 @@ class KeystrokeProcessor:
         self._gauge_emitted: list[GaugeReading] | None = None
 
     def _read_gauge(self, img: ImageFrame, evt: EventData) -> int | None:
-        """칠해진 칸 수. 칸 좌표가 캡처 밖이거나 연속이 깨지면 None."""
+        """칠해진 칸 수. 칸 좌표가 캡처 밖이거나, 빈 칸 색을 지정했는데 둘 다 아닌
+        칸이 있거나, 연속이 깨지면 None."""
         bgr = evt.get("gauge_bgr")
         points = evt.get("gauge_points")
         if bgr is None or not points:
             return None
-        filled: list[bool] = []
+        empty = evt.get("gauge_empty_bgr")
+        states: list[CellState] = []
         for dx, dy in points:
             x, y = evt["rel_x"] + dx, evt["rel_y"] + dy
             if not (0 <= x < img.width and 0 <= y < img.height):
                 return None
-            filled.append(img.pixel_bgr(x, y) == bgr)
-        return count_filled_cells(filled)
+            states.append(classify_cell(img.pixel_bgr(x, y), bgr, empty))
+        return gauge_value_from_states(states)
 
     def _commit_gauge_readings(self, now: float) -> None:
         pending, self._gauge_pending = self._gauge_pending, {}

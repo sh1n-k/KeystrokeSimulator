@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 from PIL import Image
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QIntValidator, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.domain.capture_geometry import CaptureResult
-from app.domain.capture_render import render_overlay
+from app.domain.capture_render import render_gauge_points, render_overlay
 from app.domain.display_text import (
     BulkConditionRow,
     bulk_condition_rows,
@@ -47,8 +47,11 @@ from app.domain.gauge import (
     GAUGE_DROP_WINDOW_MIN_MS,
     MAX_GAUGE_CELLS,
     MIN_GAUGE_CELLS,
+    gauge_percent_text,
     gauge_start_position,
+    gauge_value_text,
 )
+from app.engine.gauge_probe import GaugeProbe
 from app.domain.key_codes import KeyCodes
 from app.domain.models import EventModel, GaugeCondition, Position
 from app.domain.profile_events import event_has_screen
@@ -101,6 +104,9 @@ def _set_message(label: QLabel, text: str) -> None:
 
 
 class EventDetailPanel(QScrollArea):
+    # 점 위치 확인 결과(작업 스레드 → 메인 스레드): ((게이지, 측정 당시 설정), 측정 결과)
+    gauge_probe_done = Signal(object, object)
+
     def __init__(
         self,
         model: WorkspaceModel,
@@ -118,6 +124,9 @@ class EventDetailPanel(QScrollArea):
         self.selection: list[EventModel] = []
         self.capture_hud: CaptureHud | None = None
         self._syncing = False
+        # 마지막 점 위치 확인: (게이지, 측정 당시 설정). 설정이 바뀌면 결과를 숨긴다.
+        self._probe_key: tuple[EventModel, tuple[object, ...]] | None = None
+        self.gauge_probe_done.connect(self._show_gauge_probe)
 
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -401,14 +410,64 @@ class EventDetailPanel(QScrollArea):
         drop_row.addWidget(QLabel(txt("", "이상 감소")))
         drop_row.addStretch(1)
         form.addRow(txt("Drop", "급감"), drop_row)
+        empty_row = QHBoxLayout()
+        self.lbl_gauge_empty_swatch = QLabel()
+        self.lbl_gauge_empty_swatch.setFixedSize(16, 16)
+        self.lbl_gauge_empty = QLabel()
+        style.caption(self.lbl_gauge_empty)
+        self.btn_gauge_empty = QPushButton(txt("Capture empty cell…", "빈 칸 캡처…"))
+        self.btn_gauge_empty.setAutoDefault(False)
+        self.btn_gauge_empty.clicked.connect(self.open_gauge_empty_capture)
+        self.btn_gauge_empty_clear = QToolButton()
+        self.btn_gauge_empty_clear.setText(tokens.ICON_REMOVE)
+        self.btn_gauge_empty_clear.setAutoRaise(True)
+        self.btn_gauge_empty_clear.setToolTip(txt("Clear", "지우기"))
+        self.btn_gauge_empty_clear.clicked.connect(self._on_clear_gauge_empty)
+        empty_row.addWidget(self.btn_gauge_empty)
+        empty_row.addWidget(self.lbl_gauge_empty_swatch)
+        empty_row.addWidget(self.lbl_gauge_empty, 1)
+        empty_row.addWidget(self.btn_gauge_empty_clear)
+        form.addRow(txt("Empty color", "빈 칸 색"), empty_row)
         layout.addLayout(form)
+        probe_row = QHBoxLayout()
+        self.btn_gauge_probe = QPushButton(txt("Check points", "점 위치 확인"))
+        self.btn_gauge_probe.setAutoDefault(False)
+        self.btn_gauge_probe.setToolTip(
+            txt(
+                "Read the gauge on the screen now and mark each measuring point.",
+                "지금 화면에서 게이지를 읽고 측정점을 표시합니다.",
+            )
+        )
+        self.btn_gauge_probe.clicked.connect(self._on_gauge_probe)
+        self.lbl_gauge_probe = QLabel()
+        self.lbl_gauge_probe.setWordWrap(True)
+        probe_row.addWidget(self.btn_gauge_probe)
+        probe_row.addWidget(self.lbl_gauge_probe, 1)
+        layout.addLayout(probe_row)
+        self.lbl_gauge_probe_image = QLabel()
+        self.lbl_gauge_probe_image.setFrameShape(QFrame.Shape.StyledPanel)
+        self.lbl_gauge_probe_image.hide()
+        layout.addWidget(self.lbl_gauge_probe_image, 0, Qt.AlignmentFlag.AlignLeft)
+        self.lbl_gauge_probe_legend = QLabel(
+            txt(
+                "Green: fill color · White: empty · Red: neither (can't read)",
+                "초록: 채움 색 · 흰색: 빈 칸 · 빨강: 둘 다 아님(읽을 수 없음)",
+            )
+        )
+        self.lbl_gauge_probe_legend.setWordWrap(True)
+        style.caption(self.lbl_gauge_probe_legend)
+        self.lbl_gauge_probe_legend.hide()
+        layout.addWidget(self.lbl_gauge_probe_legend)
         hint = QLabel(
             txt(
                 "Capture the first cell with Capture… below: its color is the fill color. "
                 "Cells are spaced evenly from the first to the last cell and must fill "
-                "from the first cell.",
+                "from the first cell. With an empty color, a cell that is neither color "
+                "(gauge hidden or covered) makes the gauge unreadable, so its conditions stay off.",
                 "첫 칸은 아래 화면의 캡처…로 지정합니다. 그 색이 채움 색입니다. "
-                "칸은 첫 칸부터 마지막 칸까지 같은 간격이며, 첫 칸부터 채워져야 합니다.",
+                "칸은 첫 칸부터 마지막 칸까지 같은 간격이며, 첫 칸부터 채워져야 합니다. "
+                "빈 칸 색을 정하면 두 색 모두 아닌 칸(게이지가 사라지거나 가려짐)이 있을 때 "
+                "읽을 수 없음으로 보고 게이지 조건을 모두 끕니다.",
             )
         )
         hint.setWordWrap(True)
@@ -732,6 +791,22 @@ class EventDetailPanel(QScrollArea):
             spin.blockSignals(True)
             spin.setValue(int(value))
             spin.blockSignals(False)
+        empty = event.gauge_empty_value
+        if empty:
+            hex_color = "#{:02x}{:02x}{:02x}".format(*(int(c) for c in empty[:3]))
+            self.lbl_gauge_empty_swatch.setStyleSheet(
+                f"background: {hex_color}; border: 1px solid palette(mid);"
+            )
+            self.lbl_gauge_empty.setText(",".join(str(int(c)) for c in empty[:3]))
+        else:
+            self.lbl_gauge_empty_swatch.setStyleSheet("border: 1px solid palette(mid);")
+            self.lbl_gauge_empty.setText(txt("Not set", "지정 안 됨"))
+        self.btn_gauge_empty_clear.setEnabled(empty is not None)
+        self.btn_gauge_probe.setEnabled(
+            bool(self.model.gauge_points(event)) and event.ref_pixel_value is not None
+        )
+        if self._probe_key != (event, self._gauge_probe_settings(event)):
+            self._clear_gauge_probe()
         start = gauge_start_position(event)
         end = event.gauge_end_position
         if end is None:
@@ -814,6 +889,10 @@ class EventDetailPanel(QScrollArea):
         row.addWidget(lo)
         row.addWidget(QLabel("~"))
         row.addWidget(hi)
+        percent = QLabel(gauge_percent_text(cond, cells))
+        percent.setObjectName("gauge_percent")
+        style.caption(percent)
+        row.addWidget(percent)
 
         def commit(*_args: object) -> None:
             self._set_gauge_condition(
@@ -1119,6 +1198,110 @@ class EventDetailPanel(QScrollArea):
     def _add_gauge_condition(self, name: str) -> None:
         if self.current is not None:
             self.model.add_gauge_condition(self.current, name)
+
+    @staticmethod
+    def _gauge_probe_settings(event: EventModel) -> tuple[object, ...]:
+        return (
+            event.latest_position,
+            event.clicked_position,
+            event.gauge_end_position,
+            event.gauge_cells,
+            event.ref_pixel_value,
+            event.gauge_empty_value,
+        )
+
+    def _clear_gauge_probe(self) -> None:
+        self._probe_key = None
+        self.lbl_gauge_probe.setText("")
+        self.lbl_gauge_probe_image.hide()
+        self.lbl_gauge_probe_legend.hide()
+
+    def _on_gauge_probe(self) -> None:
+        event = self.current
+        if event is None or not event.is_gauge():
+            return
+        settings = self._gauge_probe_settings(event)
+
+        def on_done(probe: GaugeProbe) -> None:
+            # 작업 스레드에서 불린다. 시그널로 메인 스레드에 넘긴다.
+            self.gauge_probe_done.emit((event, settings), probe)
+
+        # 결과가 먼저 도착해도 덮어쓰지 않도록 읽는 중 표시를 먼저 한다.
+        self.btn_gauge_probe.setEnabled(False)
+        self.lbl_gauge_probe.setText(txt("Reading the screen…", "화면을 읽는 중…"))
+        if not self.model.probe_gauge(event, on_done):
+            self.btn_gauge_probe.setEnabled(True)
+            self.lbl_gauge_probe.setText("")
+
+    def _show_gauge_probe(self, key: object, probe: object) -> None:
+        event, settings = cast(tuple[EventModel, tuple[object, ...]], key)
+        result = cast(GaugeProbe, probe)
+        if self.current is not event:
+            return
+        self.btn_gauge_probe.setEnabled(True)
+        if settings != self._gauge_probe_settings(event):
+            self._clear_gauge_probe()  # 읽는 동안 설정이 바뀌었다
+            return
+        self._probe_key = (event, settings)
+        if result.error or result.image is None:
+            self.lbl_gauge_probe.setText(
+                txt(
+                    "Couldn't read the screen (off-screen or no screen recording permission).",
+                    "화면을 읽지 못했습니다(화면 밖이거나 화면 기록 권한 없음).",
+                )
+            )
+            self.lbl_gauge_probe_image.hide()
+            self.lbl_gauge_probe_legend.hide()
+            return
+        points = result.relative_points(self.model.gauge_points(event))
+        shown = render_gauge_points(
+            result.image, points, result.states, tokens.GAUGE_POINT_COLORS, PANEL_WIDTH - 40
+        )
+        self.lbl_gauge_probe_image.setPixmap(pil_to_pixmap(shown))
+        self.lbl_gauge_probe_image.setFixedSize(shown.width + 2, shown.height + 2)
+        self.lbl_gauge_probe_image.show()
+        self.lbl_gauge_probe_legend.show()
+        text = gauge_value_text(event.event_name or "", result.value, int(event.gauge_cells))
+        if result.value is None:
+            bad = [str(i + 1) for i, s in enumerate(result.states) if s in ("other", "outside")]
+            text += " — " + (
+                txt("cell {c}: neither color", "{c}번 칸: 채움·빈 칸 색 모두 아님", c=", ".join(bad))
+                if bad
+                else txt("filled cells are not contiguous", "칠해진 칸이 첫 칸부터 이어지지 않음")
+            )
+        self.lbl_gauge_probe.setText(text)
+
+    def open_gauge_empty_capture(self) -> None:
+        """빈 칸 색 지정: 캡처한 픽셀의 색만 쓴다(위치는 쓰지 않는다)."""
+        event = self.current
+        if event is None or not event.is_gauge():
+            return
+        hud = self.capture_hud
+        if hud is not None and hud.is_open():
+            return
+        from app.ui.capture_hud import CaptureHud
+
+        def on_apply(result: CaptureResult) -> None:
+            self.model.set_gauge_empty(event, result)
+
+        def on_close() -> None:
+            self.capture_hud = None
+
+        self.capture_hud = CaptureHud(
+            self.window(),
+            mode="single",
+            name=event.event_name or "",
+            on_name_change=lambda _name: None,
+            on_apply=on_apply,
+            capture_size=event.capture_size or (100, 100),
+            grab=True,
+            border=not self.running_getter(),
+            on_close=on_close,
+        )
+
+    def _on_clear_gauge_empty(self) -> None:
+        if self.current is not None:
+            self.model.clear_gauge_empty(self.current)
 
     def _on_gauge_cells_changed(self, value: int) -> None:
         if self.current is None or self._syncing:

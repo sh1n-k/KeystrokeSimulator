@@ -418,6 +418,7 @@ class TestEventRoundtrip(unittest.TestCase):
             match_mode="gauge",
             execute_action=False,
             gauge_end_position=(110, 22),
+            gauge_empty_value=(60, 60, 60),
             gauge_cells=10,
             gauge_drop_window_ms=700,
             gauge_drop_cells=4,
@@ -440,6 +441,7 @@ class TestEventRoundtrip(unittest.TestCase):
         g, a = (event_from_dict(d) for d in restored)
         self.assertTrue(g.is_gauge())
         self.assertEqual(g.gauge_end_position, (110, 22))
+        self.assertEqual(g.gauge_empty_value, (60, 60, 60))
         self.assertEqual((g.gauge_cells, g.gauge_drop_window_ms, g.gauge_drop_cells), (10, 700, 4))
         self.assertTrue(g.has_processor_inputs())
         self.assertEqual(a.gauge_conditions, action.gauge_conditions)

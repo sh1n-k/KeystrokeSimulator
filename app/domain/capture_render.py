@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from PIL import Image, ImageDraw
@@ -65,6 +66,39 @@ def _invert_cross(
         if not sy0 <= y <= sy1:
             r, g, b = pixels[cx, y]
             pixels[cx, y] = (255 - r, 255 - g, 255 - b)
+
+
+def render_gauge_points(
+    image: Image.Image,
+    points: Sequence[Position],
+    states: Sequence[str],
+    colors: Mapping[str, str],
+    max_width: int,
+) -> Image.Image:
+    """게이지 측정점을 칸 판정 색의 십자선으로 그린다.
+
+    작은 바도 보이도록 정수 배로 키운 뒤(최대 4배, `max_width` 이내) 그 위에
+    그린다. 판정이 없는 점(캡처 밖)은 그리지 않는다.
+    """
+    res = image.convert("RGB")
+    scale = max(1, min(4, max_width // max(1, res.width)))
+    if scale > 1:
+        resize = cast(Any, res).resize
+        res = cast(Image.Image, resize((res.width * scale, res.height * scale), Image.Resampling.NEAREST))
+    draw = ImageDraw.Draw(res)
+    arm = 3 * scale + 2
+    for (x, y), state in zip(points, states, strict=False):
+        color = colors.get(state)
+        if color is None:
+            continue
+        cx, cy = x * scale + scale // 2, y * scale + scale // 2
+        for dx, dy in ((1, 0), (0, 1)):
+            # 어느 배경에서도 보이도록 검은 테두리 위에 판정 색을 겹친다.
+            draw.line([(cx - arm * dx, cy - arm * dy), (cx + arm * dx, cy + arm * dy)], fill="black", width=3)
+            draw.line([(cx - arm * dx, cy - arm * dy), (cx + arm * dx, cy + arm * dy)], fill=color, width=1)
+    if res.width > max_width:
+        res.thumbnail((max_width, max_width * res.height // res.width + 1))
+    return res
 
 
 def render_overlay(
