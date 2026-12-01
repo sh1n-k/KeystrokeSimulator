@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtGui import QCloseEvent, QGuiApplication
 from PySide6.QtWidgets import QMessageBox, QWidget
 from tests.qt_support import qt_app
@@ -69,6 +69,10 @@ class TestRunWindow(unittest.TestCase):
     def tearDown(self) -> None:
         self.window._closing = True
         self.window.deleteLater()
+        # 예약된 화면 갱신·삭제를 임시 작업 폴더 안에서 끝낸다. 남겨 두면 다음
+        # 테스트 모듈이 이벤트를 처리할 때 실제 작업 폴더에 profiles/를 만든다.
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QCoreApplication.processEvents()
 
     def test_processes_are_sorted_with_pid(self) -> None:
         items = [
