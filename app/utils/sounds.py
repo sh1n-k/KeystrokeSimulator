@@ -29,8 +29,10 @@ _SAMPLE_WIDTH = int(miniaudio.width_from_format(_SAMPLE_FORMAT))
 # Windows needs a larger buffer: Python mix callbacks miss 20ms deadlines under GIL contention.
 _BUFFER_MSEC = 100 if sys.platform == "win32" else 20
 # Windows chops the next sound when the device is reopened right after an idle
-# close, so keep it open for a while after the last play.
-_IDLE_CLOSE_DELAY_SEC = 10.0 if sys.platform == "win32" else 0.0
+# close, so keep it open for a while after the last play. macOS drops the tail
+# still buffered in the output when the device stops as soon as the mix queue
+# empties, so wait briefly there too.
+_IDLE_CLOSE_DELAY_SEC = 10.0 if sys.platform == "win32" else 0.5
 _SAMPLE_MIN = -32768
 _SAMPLE_MAX = 32767
 
