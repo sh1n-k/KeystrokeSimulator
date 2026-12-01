@@ -42,8 +42,15 @@ from app.domain.display_text import (
     bulk_column_legend,
 )
 from app.domain.event_editing import capture_from_event, event_issues
+from app.domain.gauge import (
+    GAUGE_DROP_WINDOW_MAX_MS,
+    GAUGE_DROP_WINDOW_MIN_MS,
+    MAX_GAUGE_CELLS,
+    MIN_GAUGE_CELLS,
+    gauge_start_position,
+)
 from app.domain.key_codes import KeyCodes
-from app.domain.models import EventModel, Position
+from app.domain.models import EventModel, GaugeCondition, Position
 from app.domain.profile_events import event_has_screen
 from app.domain.validation import MAX_REGION_SIZE, MIN_REGION_SIZE
 from app.presenters.workspace_model import BulkAction, WorkspaceModel
@@ -180,6 +187,9 @@ class EventDetailPanel(QScrollArea):
         for button in (self.radio_signal, self.radio_rule):
             self.kind_group.addButton(button)
             kind_row.addWidget(button)
+        self.lbl_kind_gauge = QLabel(txt("Gauge (state)", "게이지 (상태)"))
+        self.lbl_kind_gauge.hide()
+        kind_row.addWidget(self.lbl_kind_gauge)
         kind_row.addStretch(1)
         self.kind_group.buttonClicked.connect(self._on_kind_changed)
         form.addRow(txt("Type", "종류"), kind_row)
@@ -225,12 +235,17 @@ class EventDetailPanel(QScrollArea):
         box.addLayout(flags)
 
         # --- conditions ---
-        box.addWidget(_section_label(txt("Conditions", "조건")))
+        self.cond_box = QWidget()
+        cond_layout = QVBoxLayout(self.cond_box)
+        cond_layout.setContentsMargins(0, 0, 0, 0)
+        cond_layout.setSpacing(tokens.SPACE_1)
+        box.addWidget(self.cond_box)
+        cond_layout.addWidget(_section_label(txt("Conditions", "조건")))
         self.cond_table = self._build_condition_table()
-        box.addWidget(self.cond_table)
+        cond_layout.addWidget(self.cond_table)
         self.lbl_no_cond = QLabel(txt("None", "없음"))
         style.caption(self.lbl_no_cond)
-        box.addWidget(self.lbl_no_cond)
+        cond_layout.addWidget(self.lbl_no_cond)
         self.btn_add_cond = QToolButton()
         self.btn_add_cond.setText(txt("＋ Add condition", "＋ 조건 추가"))
         self.btn_add_cond.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -241,7 +256,17 @@ class EventDetailPanel(QScrollArea):
         self.cond_menu = QMenu(self.btn_add_cond)
         self.cond_menu.aboutToShow.connect(self._fill_condition_menu)
         self.btn_add_cond.setMenu(self.cond_menu)
-        box.addWidget(self.btn_add_cond, 0, Qt.AlignmentFlag.AlignLeft)
+        cond_layout.addWidget(self.btn_add_cond, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # --- gauge conditions ---
+        self.gauge_cond_box = QWidget()
+        self._build_gauge_conditions(self.gauge_cond_box)
+        box.addWidget(self.gauge_cond_box)
+
+        # --- gauge (gauge events only) ---
+        self.gauge_box = QWidget()
+        self._build_gauge(self.gauge_box)
+        box.addWidget(self.gauge_box)
 
         # --- screen ---
         box.addWidget(_section_label(txt("Screen", "화면")))
@@ -288,6 +313,107 @@ class EventDetailPanel(QScrollArea):
         self.lbl_issues.setWordWrap(True)
         self.lbl_issues.setStyleSheet(f"color: {style.status_colors('warn')[1]};")
         box.addWidget(self.lbl_issues)
+
+    def _build_gauge_conditions(self, parent: QWidget) -> None:
+        layout = QVBoxLayout(parent)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(tokens.SPACE_1)
+        layout.addWidget(_section_label(txt("Gauge conditions", "게이지 조건")))
+        table = QTableWidget(0, 4)
+        table.setHorizontalHeaderLabels(
+            [txt("Gauge", "게이지"), txt("Cells", "칸 범위"), txt("Drop", "급감"), ""]
+        )
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        table.verticalHeader().hide()
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setDefaultAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        header.setHighlightSections(False)
+        self.gauge_cond_table = table
+        layout.addWidget(table)
+        self.lbl_gauge_cond_hint = QLabel(
+            txt(
+                "Cells: blank (—) means no limit. An unreadable gauge fails every condition.",
+                "칸 범위: 비우면(—) 제한 없음. 게이지를 읽지 못하면 조건이 모두 거짓입니다.",
+            )
+        )
+        self.lbl_gauge_cond_hint.setWordWrap(True)
+        style.caption(self.lbl_gauge_cond_hint)
+        layout.addWidget(self.lbl_gauge_cond_hint)
+        self.lbl_gauge_cond_error = _error_label()
+        layout.addWidget(self.lbl_gauge_cond_error)
+        self.btn_add_gauge_cond = QToolButton()
+        self.btn_add_gauge_cond.setText(txt("＋ Add gauge condition", "＋ 게이지 조건 추가"))
+        self.btn_add_gauge_cond.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_add_gauge_cond.setStyleSheet(
+            "QToolButton::menu-indicator { image: none; width: 0; }"
+        )
+        self.gauge_cond_menu = QMenu(self.btn_add_gauge_cond)
+        self.gauge_cond_menu.aboutToShow.connect(self._fill_gauge_condition_menu)
+        self.btn_add_gauge_cond.setMenu(self.gauge_cond_menu)
+        layout.addWidget(self.btn_add_gauge_cond, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _build_gauge(self, parent: QWidget) -> None:
+        layout = QVBoxLayout(parent)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(tokens.SPACE_1)
+        layout.addWidget(_section_label(txt("Gauge", "게이지")))
+        form = QFormLayout()
+        self.spin_gauge_cells = QSpinBox()
+        self.spin_gauge_cells.setRange(MIN_GAUGE_CELLS, MAX_GAUGE_CELLS)
+        self.spin_gauge_cells.setKeyboardTracking(False)
+        self.spin_gauge_cells.valueChanged.connect(self._on_gauge_cells_changed)
+        form.addRow(txt("Cells", "칸 수"), self.spin_gauge_cells)
+        end_row = QHBoxLayout()
+        self.lbl_gauge_end = QLabel()
+        style.caption(self.lbl_gauge_end)
+        self.btn_gauge_end = QPushButton(txt("Set last cell…", "마지막 칸 지정…"))
+        self.btn_gauge_end.setAutoDefault(False)
+        self.btn_gauge_end.clicked.connect(self.open_gauge_end_capture)
+        end_row.addWidget(self.btn_gauge_end)
+        end_row.addWidget(self.lbl_gauge_end, 1)
+        form.addRow(txt("Last cell", "마지막 칸"), end_row)
+        drop_row = QHBoxLayout()
+        self.spin_drop_window = QSpinBox()
+        self.spin_drop_window.setRange(GAUGE_DROP_WINDOW_MIN_MS, GAUGE_DROP_WINDOW_MAX_MS)
+        self.spin_drop_window.setSingleStep(100)
+        self.spin_drop_window.setSuffix(" ms")
+        self.spin_drop_cells = QSpinBox()
+        self.spin_drop_cells.setRange(1, MAX_GAUGE_CELLS)
+        self.spin_drop_cells.setSuffix(txt(" cells", "칸"))
+        for spin in (self.spin_drop_window, self.spin_drop_cells):
+            spin.setKeyboardTracking(False)
+            spin.valueChanged.connect(self._on_gauge_drop_changed)
+        drop_row.addWidget(self.spin_drop_window)
+        drop_row.addWidget(QLabel(txt("within, drop ≥", "안에")))
+        drop_row.addWidget(self.spin_drop_cells)
+        drop_row.addWidget(QLabel(txt("", "이상 감소")))
+        drop_row.addStretch(1)
+        form.addRow(txt("Drop", "급감"), drop_row)
+        layout.addLayout(form)
+        hint = QLabel(
+            txt(
+                "Capture the first cell with Capture… below: its color is the fill color. "
+                "Cells are spaced evenly from the first to the last cell and must fill "
+                "from the first cell.",
+                "첫 칸은 아래 화면의 캡처…로 지정합니다. 그 색이 채움 색입니다. "
+                "칸은 첫 칸부터 마지막 칸까지 같은 간격이며, 첫 칸부터 채워져야 합니다.",
+            )
+        )
+        hint.setWordWrap(True)
+        style.caption(hint)
+        layout.addWidget(hint)
 
     def _build_condition_table(self) -> QTableWidget:
         table = QTableWidget(0, 3)
@@ -542,7 +668,11 @@ class EventDetailPanel(QScrollArea):
         self._syncing = True
         try:
             is_rule = bool(event.execute_action)
+            is_gauge = event.is_gauge()
             self.lbl_title.setText(event.event_name or txt("(unnamed)", "(이름 없음)"))
+            for button in (self.radio_signal, self.radio_rule):
+                button.setVisible(not is_gauge)
+            self.lbl_kind_gauge.setVisible(is_gauge)
             if force_name or not self.entry_name.hasFocus():
                 self.entry_name.setText(event.event_name or "")
             self.radio_rule.setChecked(is_rule)
@@ -564,10 +694,22 @@ class EventDetailPanel(QScrollArea):
             self.lbl_group_hint.setText(self._group_hint(event))
             self.chk_use.setChecked(bool(event.use_event))
             self.chk_toggle.setChecked(bool(event.runtime_toggle_member))
-            self.chk_toggle.setVisible(bool(self.model.profile.runtime_toggle_enabled))
+            self.chk_toggle.setVisible(
+                bool(self.model.profile.runtime_toggle_enabled) and not is_gauge
+            )
+            self.cond_box.setVisible(not is_gauge)
+            self.btn_capture.setText(
+                txt("Capture first cell…", "첫 칸 캡처…")
+                if is_gauge
+                else txt("Capture…", "캡처…")
+            )
             self._refresh_conditions()
+            self._refresh_gauge_conditions()
+            self._refresh_gauge()
             self._refresh_screen()
             self._refresh_advanced()
+            self.btn_advanced.setVisible(not is_gauge)
+            self.advanced.setVisible(not is_gauge and self.btn_advanced.isChecked())
             issues = event_issues(event)
             self.lbl_issues.setText(
                 "\n".join(f"{tokens.STATUS_WARN_ICON} {i}" for i in issues)
@@ -575,6 +717,134 @@ class EventDetailPanel(QScrollArea):
             self.lbl_issues.setVisible(bool(issues))
         finally:
             self._syncing = False
+
+    def _refresh_gauge(self) -> None:
+        event = self.current
+        if event is None or not event.is_gauge():
+            self.gauge_box.hide()
+            return
+        self.gauge_box.show()
+        for spin, value in (
+            (self.spin_gauge_cells, event.gauge_cells),
+            (self.spin_drop_window, event.gauge_drop_window_ms),
+            (self.spin_drop_cells, event.gauge_drop_cells),
+        ):
+            spin.blockSignals(True)
+            spin.setValue(int(value))
+            spin.blockSignals(False)
+        start = gauge_start_position(event)
+        end = event.gauge_end_position
+        if end is None:
+            self.lbl_gauge_end.setText(txt("Not set", "지정 안 됨"))
+        elif start is None:
+            self.lbl_gauge_end.setText(f"({end[0]}, {end[1]})")
+        else:
+            self.lbl_gauge_end.setText(
+                f"({start[0]}, {start[1]}) → ({end[0]}, {end[1]})"
+            )
+
+    def _refresh_gauge_conditions(self) -> None:
+        event = self.current
+        table = self.gauge_cond_table
+        rows = (
+            self.model.gauge_condition_rows(event)
+            if event is not None and not event.is_gauge()
+            else []
+        )
+        has_gauges = event is not None and bool(
+            rows or self.model.gauge_condition_candidates(event)
+        )
+        self.gauge_cond_box.setVisible(
+            event is not None and not event.is_gauge() and has_gauges
+        )
+        table.setRowCount(0)
+        table.setRowCount(len(rows))
+        for row, (name, cond, cells) in enumerate(rows):
+            item = QTableWidgetItem(name if cells is not None else f"{name} ⚠")
+            item.setToolTip(
+                name
+                if cells is not None
+                else txt("Not a gauge in this profile", "이 프로필에 없는 게이지")
+            )
+            table.setItem(row, 0, item)
+            table.setCellWidget(row, 1, self._gauge_range_widget(name, cond, cells))
+            table.setCellWidget(row, 2, self._gauge_drop_combo(name, cond))
+            remove = QToolButton()
+            remove.setText(tokens.ICON_REMOVE)
+            remove.setAutoRaise(True)
+            remove.setToolTip(txt("Delete", "삭제"))
+            remove.clicked.connect(
+                lambda _checked=False, n=name: self._remove_gauge_condition(n)
+            )
+            table.setCellWidget(row, 3, remove)
+        table.resizeRowsToContents()
+        header = table.horizontalHeader()
+        height = header.sizeHint().height() + 2 * table.frameWidth()
+        height += sum(table.rowHeight(r) for r in range(len(rows)))
+        table.setFixedHeight(height)
+        table.setVisible(bool(rows))
+        self.lbl_gauge_cond_hint.setVisible(bool(rows))
+
+    def _gauge_range_widget(
+        self, name: str, cond: GaugeCondition, cells: int | None
+    ) -> QWidget:
+        """최소 ~ 최대. 맨 아래 값(-1)은 '—'로 보이고 제한 없음이다."""
+        widget = QWidget()
+        row = QHBoxLayout(widget)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        spins: list[QSpinBox] = []
+        for value in (cond.min_cells, cond.max_cells):
+            spin = QSpinBox()
+            spin.setObjectName("gauge_range")
+            spin.setRange(-1, cells if cells is not None else MAX_GAUGE_CELLS)
+            spin.setSpecialValueText("—")
+            spin.setKeyboardTracking(False)
+            spin.setValue(-1 if value is None else value)
+            spins.append(spin)
+        lo, hi = spins
+        row.addWidget(lo)
+        row.addWidget(QLabel("~"))
+        row.addWidget(hi)
+
+        def commit(*_args: object) -> None:
+            self._set_gauge_condition(
+                name,
+                GaugeCondition(
+                    min_cells=None if lo.value() < 0 else lo.value(),
+                    max_cells=None if hi.value() < 0 else hi.value(),
+                    drop=cond.drop,
+                ),
+            )
+
+        lo.valueChanged.connect(commit)
+        hi.valueChanged.connect(commit)
+        return widget
+
+    def _gauge_drop_combo(self, name: str, cond: GaugeCondition) -> QComboBox:
+        combo = QComboBox()
+        combo.setObjectName("gauge_drop")
+        values: tuple[bool | None, ...] = (None, True, False)
+        for label in (
+            txt("Any", "무관"),
+            txt("Dropping", "급감"),
+            txt("Not dropping", "급감 아님"),
+        ):
+            combo.addItem(label)
+        combo.setCurrentIndex(values.index(cond.drop))
+
+        def commit(index: int) -> None:
+            self._set_gauge_condition(
+                name,
+                GaugeCondition(
+                    min_cells=cond.min_cells,
+                    max_cells=cond.max_cells,
+                    drop=values[index],
+                ),
+            )
+
+        combo.activated.connect(commit)
+        return combo
 
     @staticmethod
     def _group_hint(event: EventModel) -> str:
@@ -800,6 +1070,59 @@ class EventDetailPanel(QScrollArea):
     def _remove_condition(self, name: str) -> None:
         if self.current is not None:
             self.model.remove_condition(self.current, name)
+
+    def _set_gauge_condition(self, name: str, condition: GaugeCondition) -> None:
+        event = self.current
+        if event is None or self._syncing:
+            return
+        if self.model.set_gauge_condition(event, name, condition):
+            _set_message(self.lbl_gauge_cond_error, "")
+            return
+        _set_message(
+            self.lbl_gauge_cond_error,
+            txt(
+                "Set a cell limit or a drop state, with min ≤ max.",
+                "칸 범위나 급감 중 하나를 정하고, 최소 ≤ 최대여야 합니다.",
+            ),
+        )
+        self._refresh_gauge_conditions()
+
+    def _remove_gauge_condition(self, name: str) -> None:
+        if self.current is not None:
+            _set_message(self.lbl_gauge_cond_error, "")
+            self.model.remove_gauge_condition(self.current, name)
+
+    def _fill_gauge_condition_menu(self) -> None:
+        menu = self.gauge_cond_menu
+        menu.clear()
+        event = self.current
+        gauges = self.model.gauge_condition_candidates(event) if event is not None else []
+        if not gauges:
+            action = menu.addAction(txt("No other gauges", "추가할 게이지가 없습니다"))
+            action.setEnabled(False)
+            return
+        for gauge in gauges:
+            name = gauge.event_name or ""
+            action = menu.addAction(name)
+            action.triggered.connect(
+                lambda _checked=False, n=name: self._add_gauge_condition(n)
+            )
+
+    def _add_gauge_condition(self, name: str) -> None:
+        if self.current is not None:
+            self.model.add_gauge_condition(self.current, name)
+
+    def _on_gauge_cells_changed(self, value: int) -> None:
+        if self.current is None or self._syncing:
+            return
+        self.model.set_gauge_cells(self.current, value)
+
+    def _on_gauge_drop_changed(self, *_args: object) -> None:
+        if self.current is None or self._syncing:
+            return
+        self.model.set_gauge_drop(
+            self.current, self.spin_drop_window.value(), self.spin_drop_cells.value()
+        )
 
     def _fill_condition_menu(self) -> None:
         menu = self.cond_menu
@@ -1031,6 +1354,34 @@ class EventDetailPanel(QScrollArea):
         self.model.bulk_remove_condition(name, self.selection_getter())
 
     # ── capture HUD ────────────────────────────────────────────────────
+
+    def open_gauge_end_capture(self) -> None:
+        """마지막 칸 지정: 캡처한 픽셀의 화면 좌표만 쓴다(색은 첫 칸 기준)."""
+        event = self.current
+        if event is None or not event.is_gauge():
+            return
+        hud = self.capture_hud
+        if hud is not None and hud.is_open():
+            return
+        from app.ui.capture_hud import CaptureHud
+
+        def on_apply(result: CaptureResult) -> None:
+            self.model.set_gauge_end(event, result)
+
+        def on_close() -> None:
+            self.capture_hud = None
+
+        self.capture_hud = CaptureHud(
+            self.window(),
+            mode="single",
+            name=event.event_name or "",
+            on_name_change=lambda _name: None,
+            on_apply=on_apply,
+            capture_size=event.capture_size or (100, 100),
+            grab=True,
+            border=not self.running_getter(),
+            on_close=on_close,
+        )
 
     def open_capture(self) -> None:
         event = self.current

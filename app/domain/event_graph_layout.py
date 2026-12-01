@@ -6,7 +6,8 @@ import math
 from dataclasses import dataclass
 from typing import TypeAlias
 
-from app.domain.models import ProfileModel
+from app.domain.gauge import gauge_range_text
+from app.domain.models import GaugeCondition, ProfileModel
 
 Point: TypeAlias = tuple[int, int]
 FloatPoint: TypeAlias = tuple[float, float]
@@ -38,6 +39,8 @@ class GraphEdge:
     src: str
     dst: str
     state: bool | None
+    # 게이지 조건 간선(state=None)의 라벨. 예: '≤3', '급감'
+    label: str = ""
 
 
 def build_graph(profile: ProfileModel) -> tuple[list[GraphNode], list[GraphEdge]]:
@@ -66,12 +69,19 @@ def build_graph(profile: ProfileModel) -> tuple[list[GraphNode], list[GraphEdge]
 
     for idx, evt in enumerate(profile.event_list):
         tgt_id = f"evt_{idx}"
-        conditions = evt.conditions or {}
-        for cond_name, state in conditions.items():
-            cond_name = str(cond_name)
+        conditions: list[tuple[str, bool | None, str]] = [
+            (str(name), state, "") for name, state in (evt.conditions or {}).items()
+        ]
+        conditions.extend(
+            (str(name), None, _gauge_edge_label(cond))
+            for name, cond in (evt.gauge_conditions or {}).items()
+        )
+        for cond_name, state, edge_label in conditions:
             if cond_name in name_map:
                 for src_id in name_map[cond_name]:
-                    edges.append(GraphEdge(src=src_id, dst=tgt_id, state=state))
+                    edges.append(
+                        GraphEdge(src=src_id, dst=tgt_id, state=state, label=edge_label)
+                    )
             else:
                 missing = missing_nodes.get(cond_name)
                 if not missing:
@@ -86,10 +96,24 @@ def build_graph(profile: ProfileModel) -> tuple[list[GraphNode], list[GraphEdge]
                         missing=True,
                     )
                     missing_nodes[cond_name] = missing
-                edges.append(GraphEdge(src=missing.node_id, dst=tgt_id, state=state))
+                edges.append(
+                    GraphEdge(
+                        src=missing.node_id, dst=tgt_id, state=state, label=edge_label
+                    )
+                )
 
     nodes.extend(missing_nodes.values())
     return nodes, edges
+
+
+def _gauge_edge_label(cond: GaugeCondition) -> str:
+    """그래프 라벨은 기존 간선 라벨(Active/Inactive)처럼 영문 고정이다."""
+    parts = [gauge_range_text(cond)]
+    if cond.drop is True:
+        parts.append("drop")
+    elif cond.drop is False:
+        parts.append("!drop")
+    return " ".join(p for p in parts if p)
 
 
 def infer_condition_groups(nodes: list[GraphNode], edges: list[GraphEdge]) -> None:

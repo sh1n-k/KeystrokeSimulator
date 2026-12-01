@@ -1169,5 +1169,74 @@ class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
         app.toggle_start_stop.assert_not_called()
 
 
+
+class TestGaugeValues(unittest.TestCase):
+    def _running_app(self) -> RunController:
+        app = _make_app_stub()
+        app.is_running = True
+        app.keystroke_processor = MagicMock()
+        return app
+
+    def test_readings_text_hides_namespace_unless_ambiguous(self):
+        from app.presenters.run_controller import gauge_readings_text
+
+        self.assertEqual(
+            gauge_readings_text([("P/HP", 7, 10), ("P/MP", None, 5)]),
+            "HP 7/10 (70%) · MP ?/5",
+        )
+        self.assertEqual(
+            gauge_readings_text([("A/HP", 1, 2), ("B/HP", 2, 2)]),
+            "A/HP 1/2 (50%) · B/HP 2/2 (100%)",
+        )
+
+    def test_report_is_posted_and_shown_on_main_thread(self):
+        app = self._running_app()
+
+        RunController.report_gauge_values(app, [("P/HP", 3, 10)])
+
+        self.assertEqual(app.gauge_text, "")
+        app.router.post.call_args.args[0]()
+        self.assertEqual(app.gauge_text, "HP 3/10 (30%)")
+        app.host.on_gauge_values_changed.assert_called_once_with()
+
+    def test_values_from_a_stopped_or_replaced_processor_are_dropped(self):
+        app = self._running_app()
+        RunController.report_gauge_values(app, [("P/HP", 3, 10)])
+        posted = app.router.post.call_args.args[0]
+
+        app.keystroke_processor = MagicMock()  # 다시 시작했다
+        posted()
+        app.is_running = False
+        RunController.show_gauge_values(app, app.keystroke_processor, [("P/HP", 3, 10)])
+
+        self.assertEqual(app.gauge_text, "")
+        app.host.on_gauge_values_changed.assert_not_called()
+
+    def test_stop_clears_gauge_text(self):
+        app = self._running_app()
+        app.gauge_text = "HP 3/10 (30%)"
+
+        RunController.stop_simulation(app)
+
+        self.assertEqual(app.gauge_text, "")
+
+    @patch("app.presenters.run_controller.KeystrokeProcessor")
+    @patch("app.presenters.run_controller.load_profile")
+    def test_start_wires_gauge_callback(self, mock_load_profile, mock_processor_cls):
+        app = _make_app_stub()
+        app.selected_process.set("Game (4321)")
+        app.selected_profile.set("Quick")
+        mock_load_profile.return_value = ProfileModel(
+            name="Quick",
+            event_list=[EventModel(event_name="A", use_event=True, key_to_enter="A")],
+        )
+
+        self.assertTrue(RunController.start_simulation(app))
+
+        self.assertEqual(
+            mock_processor_cls.call_args.kwargs["on_gauge_values"],
+            app.report_gauge_values,
+        )
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -198,9 +198,22 @@ class WorkspaceWindow(QMainWindow):
         self.btn_sort.clicked.connect(self.model.sort_by_name)
         self.btn_add_signal = QPushButton(txt("＋ State", "＋ 상태"))
         self.btn_add_signal.clicked.connect(self.add_signal)
+        self.btn_add_gauge = QPushButton(txt("＋ Gauge", "＋ 게이지"))
+        self.btn_add_gauge.setToolTip(
+            txt(
+                "A state that counts filled cells of a bar (e.g. HP). Capture its first cell.",
+                "칸이 칠해지는 바(예: HP)의 칸 수를 세는 상태입니다. 첫 칸을 캡처하세요.",
+            )
+        )
+        self.btn_add_gauge.clicked.connect(self.add_gauge)
         self.btn_add_rule = QPushButton(txt("＋ Action", "＋ 동작"))
         self.btn_add_rule.clicked.connect(self.add_rule)
-        for button in (self.btn_sort, self.btn_add_signal, self.btn_add_rule):
+        for button in (
+            self.btn_sort,
+            self.btn_add_signal,
+            self.btn_add_gauge,
+            self.btn_add_rule,
+        ):
             button.setAutoDefault(False)
             toolbar.addWidget(button)
         profile_box.addLayout(toolbar)
@@ -633,19 +646,27 @@ class WorkspaceWindow(QMainWindow):
         self._focus_name()
 
     def add_signal(self) -> None:
+        self._open_new_event_hud(self.model.next_signal_name(), self.model.add_signal)
+
+    def add_gauge(self) -> None:
+        """게이지는 첫 칸 캡처로 만든다. 마지막 칸은 상세 패널에서 지정한다."""
+        self._open_new_event_hud(self.model.next_gauge_name(), self.model.add_gauge)
+
+    def _open_new_event_hud(
+        self, name: str, add: Callable[[str, CaptureResult, str], object]
+    ) -> None:
         hud = self.new_signal_hud
         if hud is not None and hud.is_open():
             return  # 이미 열린 HUD를 쓴다(HUD 참조에는 is_open/close만 부른다)
         from app.ui.capture_hud import CaptureHud
 
-        name = self.model.next_signal_name()
         state = {"name": name}
 
         def on_name(new: str) -> None:
             state["name"] = new
 
         def on_apply(result: CaptureResult) -> None:
-            self.model.add_signal(state["name"], result, fallback=name)
+            add(state["name"], result, name)
 
         def on_close() -> None:
             self.new_signal_hud = None

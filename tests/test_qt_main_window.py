@@ -202,6 +202,20 @@ class TestRunWindow(unittest.TestCase):
         self.assertTrue(self.window.run_button.isEnabled())
         self.assertIn("Stop", self.window.run_button.text())
 
+    def test_gauge_values_show_only_while_running(self) -> None:
+        self.window.run.gauge_text = "HP 7/10 (70%)"
+        self.window.on_gauge_values_changed()
+        self.assertTrue(self.window.lbl_gauges.isHidden())
+
+        self.window.run.is_running = True
+        self.window.on_gauge_values_changed()
+        self.assertFalse(self.window.lbl_gauges.isHidden())
+        self.assertEqual(self.window.lbl_gauges.text(), "HP 7/10 (70%)")
+
+        self.window.run.is_running = False
+        self.window.update_ui()
+        self.assertTrue(self.window.lbl_gauges.isHidden())
+
     def test_blocked_status_shows_one_fix_button(self) -> None:
         self.window.run.readiness = MagicMock(  # type: ignore[method-assign]
             return_value={

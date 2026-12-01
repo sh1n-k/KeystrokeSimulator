@@ -20,7 +20,14 @@ from loguru import logger
 from app.domain.capture_geometry import CaptureResult
 from app.domain.display_text import ConditionSortColumn, natural_key, sorted_conditions
 from app.domain.event_editing import apply_capture, clamp_region, clear_capture
-from app.domain.models import EventModel, ProfileModel
+from app.domain.gauge import (
+    GAUGE_DROP_WINDOW_MAX_MS,
+    GAUGE_DROP_WINDOW_MIN_MS,
+    MAX_GAUGE_CELLS,
+    MIN_GAUGE_CELLS,
+    gauge_condition_valid,
+)
+from app.domain.models import EventModel, GaugeCondition, ProfileModel
 from app.domain.profile_events import (
     apply_target_to_same_area,
     build_event_sections,
@@ -571,6 +578,21 @@ class WorkspaceModel:
         self._append([event], txt("add state", "상태 추가"))
         return event
 
+    def next_gauge_name(self) -> str:
+        return next_available_event_name(txt("Gauge", "게이지"), self.names())
+
+    def add_gauge(
+        self, name: str, result: CaptureResult, fallback: str = ""
+    ) -> EventModel:
+        """첫 칸 캡처로 게이지를 만든다. 캡처한 픽셀 색이 채움 색이다."""
+        final = name.strip() or fallback or self.next_gauge_name()
+        if event_name_taken(self.profile.event_list, final):
+            final = next_available_event_name(final, self.names())
+        event = EventModel(event_name=final, execute_action=False, match_mode="gauge")
+        apply_capture(event, result)
+        self._append([event], txt("add gauge", "게이지 추가"))
+        return event
+
     def copy_events(self, events: Sequence[EventModel]) -> list[EventModel]:
         if not events:
             return []
@@ -633,7 +655,7 @@ class WorkspaceModel:
             event.event_name
             for section in build_event_sections(self.profile.event_list)
             for event in section.events
-            if event.event_name
+            if event.event_name and not event.is_gauge()
         ]
         known = set(names)
         for event in events:
@@ -663,8 +685,10 @@ class WorkspaceModel:
         self.push_undo(txt("bulk condition", "일괄 조건"))
         changed = skipped = derived = 0
         for event in targets:
-            if event.event_name == name or condition_cycle_if_added(
-                self.profile.event_list, event, name
+            if (
+                event.is_gauge()
+                or event.event_name == name
+                or condition_cycle_if_added(self.profile.event_list, event, name)
             ):
                 skipped += 1
                 continue
@@ -867,7 +891,8 @@ class WorkspaceModel:
         return ""
 
     def set_event_kind(self, event: EventModel, is_rule: bool) -> None:
-        if bool(event.execute_action) == is_rule:
+        if event.is_gauge() or bool(event.execute_action) == is_rule:
+            # 게이지는 상태 전용이다.
             return
         event.execute_action = is_rule
         self._event_changed()
@@ -948,8 +973,11 @@ class WorkspaceModel:
                     )
                 )
                 return
-            if event.event_name == name or condition_cycle_if_added(
-                self.profile.event_list, event, name
+            if (
+                event.is_gauge()
+                or self._gauge_named(name) is not None
+                or event.event_name == name
+                or condition_cycle_if_added(self.profile.event_list, event, name)
             ):
                 self.view.on_status(
                     txt(
@@ -998,11 +1026,14 @@ class WorkspaceModel:
     ) -> list[tuple[EventModel, list[str] | None]]:
         """추가할 수 있는 조건 후보와, 순환이 생기면 그 경로. 상태가 먼저다."""
         events = self.profile.event_list
+        if target.is_gauge():
+            return []
         candidates = [
             e
             for e in events
             if e is not target
             and e.event_name
+            and not e.is_gauge()
             and e.event_name not in target.conditions
         ]
         candidates.sort(
@@ -1030,7 +1061,7 @@ class WorkspaceModel:
         return True
 
     def set_match_mode(self, event: EventModel, mode: str) -> None:
-        if mode == (event.match_mode or "pixel"):
+        if event.is_gauge() or mode == (event.match_mode or "pixel"):
             return
         event.match_mode = mode
         if mode == "region":
@@ -1045,6 +1076,95 @@ class WorkspaceModel:
         clamp_region(event)
         if event.region_size != before:
             self._event_changed()
+
+    # ── gauge ──────────────────────────────────────────────────────────
+
+    def _gauge_named(self, name: str) -> EventModel | None:
+        return next(
+            (e for e in self.profile.event_list if e.is_gauge() and e.event_name == name),
+            None,
+        )
+
+    def set_gauge_end(self, event: EventModel, result: CaptureResult) -> None:
+        """마지막 칸 캡처는 다시 입력할 수 없으므로 되돌리기 지점을 남긴다."""
+        if not self._owns(event) or not event.is_gauge():
+            return
+        end = (
+            result.position[0] + result.pixel[0],
+            result.position[1] + result.pixel[1],
+        )
+        if end == event.gauge_end_position:
+            return
+        self.push_undo(txt("last cell", "마지막 칸"))
+        event.gauge_end_position = end
+        self._event_changed()
+
+    def set_gauge_cells(self, event: EventModel, cells: int) -> None:
+        cells = max(MIN_GAUGE_CELLS, min(MAX_GAUGE_CELLS, int(cells)))
+        if not event.is_gauge() or cells == event.gauge_cells:
+            return
+        event.gauge_cells = cells
+        self._event_changed()
+
+    def set_gauge_drop(self, event: EventModel, window_ms: int, cells: int) -> None:
+        window_ms = max(GAUGE_DROP_WINDOW_MIN_MS, min(GAUGE_DROP_WINDOW_MAX_MS, int(window_ms)))
+        cells = max(1, min(MAX_GAUGE_CELLS, int(cells)))
+        if not event.is_gauge() or (window_ms, cells) == (
+            event.gauge_drop_window_ms,
+            event.gauge_drop_cells,
+        ):
+            return
+        event.gauge_drop_window_ms = window_ms
+        event.gauge_drop_cells = cells
+        self._event_changed()
+
+    def gauge_condition_rows(
+        self, event: EventModel
+    ) -> list[tuple[str, GaugeCondition, int | None]]:
+        """(게이지 이름, 조건, 칸 수). 프로필에 없는 게이지는 칸 수가 None."""
+        rows: list[tuple[str, GaugeCondition, int | None]] = []
+        for name, cond in event.gauge_conditions.items():
+            gauge = self._gauge_named(name)
+            rows.append((name, cond, gauge.gauge_cells if gauge else None))
+        return rows
+
+    def gauge_condition_candidates(self, event: EventModel) -> list[EventModel]:
+        if event.is_gauge():
+            return []
+        gauges = [
+            e
+            for e in self.profile.event_list
+            if e.is_gauge() and e.event_name and e.event_name not in event.gauge_conditions
+        ]
+        return sorted(gauges, key=lambda e: natural_key(e.event_name or ""))
+
+    def add_gauge_condition(self, event: EventModel, name: str) -> None:
+        """처음 값은 '전체의 1/3 이하'다. 범위·급감은 상세 패널에서 바꾼다."""
+        gauge = self._gauge_named(name)
+        if gauge is None or event.is_gauge() or name in event.gauge_conditions:
+            return
+        event.gauge_conditions[name] = GaugeCondition(
+            max_cells=max(1, int(gauge.gauge_cells) // 3)
+        )
+        self._event_changed()
+
+    def set_gauge_condition(
+        self, event: EventModel, name: str, condition: GaugeCondition
+    ) -> bool:
+        """규칙에 맞지 않으면(비었거나 최소 > 최대) 바꾸지 않고 False."""
+        if name not in event.gauge_conditions or not gauge_condition_valid(condition):
+            return False
+        if event.gauge_conditions[name] == condition:
+            return True
+        event.gauge_conditions[name] = condition
+        self._event_changed()
+        return True
+
+    def remove_gauge_condition(self, event: EventModel, name: str) -> None:
+        if name not in event.gauge_conditions:
+            return
+        event.gauge_conditions.pop(name)
+        self._event_changed()
 
     def _owns(self, event: EventModel) -> bool:
         """다른 프로필이나 되돌리기 전 스냅숏의 이벤트가 아니다."""

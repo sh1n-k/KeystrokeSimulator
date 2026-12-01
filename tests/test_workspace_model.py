@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image
 
 from app.domain.capture_geometry import CaptureResult
-from app.domain.models import EventModel, ProfileModel
+from app.domain.models import EventModel, GaugeCondition, ProfileModel
 from app.presenters.workspace_model import (
     AUTOSAVE_DELAY_MS,
     UNDO_LIMIT,
@@ -1050,6 +1050,141 @@ class TestCatalog(ModelCase):
         self.assertIn(backup.name, self.view.errors[-1])
         self.assertNotIn("Quick.json.broken", " ".join(model.all_profiles()))
 
+
+
+def gauge(name="HP", cells=10, **kwargs):
+    fields = dict(
+        match_mode="gauge",
+        latest_position=(100, 50),
+        clicked_position=(0, 0),
+        held_screenshot=Image.new("RGB", (5, 5), (200, 0, 0)),
+        ref_pixel_value=(200, 0, 0),
+        gauge_end_position=(190, 50),
+        gauge_cells=cells,
+    )
+    fields.update(kwargs)
+    return signal(name, **fields)
+
+
+class TestGauge(ModelCase):
+    def test_add_gauge_from_first_cell_capture(self):
+        model = self.make([rule("A")])
+
+        event = model.add_gauge("", capture_result(), model.next_gauge_name())
+
+        self.assertEqual(event.event_name, "Gauge")
+        self.assertTrue(event.is_gauge())
+        self.assertFalse(event.execute_action)
+        self.assertEqual(event.ref_pixel_value, (0, 0, 255))
+        self.assertIsNone(event.gauge_end_position)
+        self.assertEqual(model.undo_label, "add gauge")
+
+    def test_last_cell_capture_is_undoable_absolute_position(self):
+        model = self.make([gauge(gauge_end_position=None)])
+        hp = model.profile.event_list[0]
+
+        model.set_gauge_end(hp, capture_result())
+
+        self.assertEqual(hp.gauge_end_position, (53, 63))
+        self.assertEqual(model.undo_label, "last cell")
+        self.assertTrue(model.undo())
+        self.assertIsNone(model.profile.event_list[0].gauge_end_position)
+
+    def test_cells_and_drop_are_clamped(self):
+        model = self.make([gauge()])
+        hp = model.profile.event_list[0]
+
+        model.set_gauge_cells(hp, 1)
+        self.assertEqual(hp.gauge_cells, 2)
+        model.set_gauge_drop(hp, 5, 0)
+        self.assertEqual((hp.gauge_drop_window_ms, hp.gauge_drop_cells), (100, 1))
+        self.scheduler.fire()
+        self.assertEqual(self.saved()[0].gauge_cells, 2)
+
+    def test_gauge_stays_state_and_gauge_mode(self):
+        model = self.make([gauge()])
+        hp = model.profile.event_list[0]
+
+        model.set_event_kind(hp, True)
+        model.set_match_mode(hp, "region")
+        model.clear_screen(hp)
+
+        self.assertFalse(hp.execute_action)
+        self.assertTrue(hp.is_gauge())
+        self.assertIsNone(hp.latest_position)
+
+    def test_gauge_conditions_add_set_remove(self):
+        model = self.make([gauge(), gauge("MP", cells=5), rule("Potion")])
+        _hp, _mp, potion = model.profile.event_list
+
+        self.assertEqual(
+            [e.event_name for e in model.gauge_condition_candidates(potion)], ["HP", "MP"]
+        )
+        model.add_gauge_condition(potion, "HP")
+        self.assertEqual(potion.gauge_conditions, {"HP": GaugeCondition(max_cells=3)})
+        self.assertEqual([e.event_name for e in model.gauge_condition_candidates(potion)], ["MP"])
+
+        self.assertTrue(
+            model.set_gauge_condition(potion, "HP", GaugeCondition(min_cells=4, max_cells=6))
+        )
+        self.assertFalse(model.set_gauge_condition(potion, "HP", GaugeCondition()))
+        self.assertFalse(
+            model.set_gauge_condition(potion, "HP", GaugeCondition(min_cells=7, max_cells=6))
+        )
+        self.assertEqual(potion.gauge_conditions["HP"], GaugeCondition(min_cells=4, max_cells=6))
+        self.assertEqual(
+            model.gauge_condition_rows(potion),
+            [("HP", GaugeCondition(min_cells=4, max_cells=6), 10)],
+        )
+        self.scheduler.fire()
+        saved = {e.event_name: e for e in self.saved()}
+        self.assertEqual(saved["Potion"].gauge_conditions, potion.gauge_conditions)
+
+        model.remove_gauge_condition(potion, "HP")
+        self.assertEqual(potion.gauge_conditions, {})
+
+    def test_gauges_are_not_bool_condition_targets(self):
+        model = self.make([gauge(), signal("S"), rule("A")])
+        hp, s, a = model.profile.event_list
+
+        self.assertEqual([e.event_name for e, _ in model.condition_candidates(a)], ["S"])
+        self.assertEqual(model.condition_candidates(hp), [])
+        self.assertEqual(model.gauge_condition_candidates(hp), [])
+        self.assertNotIn("HP", model.bulk_condition_candidates([a]))
+        model.bulk_set_condition("S", True, [hp, a])
+        self.assertEqual((hp.conditions, a.conditions), ({}, {"S": True}))
+        model.cycle_condition(a, "HP")
+        self.assertNotIn("HP", a.conditions)
+        model.add_gauge_condition(a, "S")  # 게이지가 아니면 넣지 않는다
+        self.assertEqual(a.gauge_conditions, {})
+
+    def test_rename_and_delete_follow_gauge_references(self):
+        model = self.make(
+            [gauge(), rule("Potion", gauge_conditions={"HP": GaugeCondition(max_cells=3)})]
+        )
+        hp, potion = model.profile.event_list
+
+        self.assertEqual(model.rename_event(hp, "Life"), "")
+        self.assertIn("Life", potion.gauge_conditions)
+        model.delete_events([hp])
+        self.assertEqual(potion.gauge_conditions, {})
+        model.undo()
+        self.assertIn("Life", model.profile.event_list[1].gauge_conditions)
+
+    def test_missing_gauge_row_has_no_cells(self):
+        model = self.make([rule("Potion", gauge_conditions={"Gone": GaugeCondition(max_cells=3)})])
+        (potion,) = model.profile.event_list
+
+        self.assertEqual(model.gauge_condition_rows(potion), [("Gone", GaugeCondition(max_cells=3), None)])
+
+    def test_apply_target_skips_gauges(self):
+        model = self.make([captured("S"), gauge()])
+        s, hp = model.profile.event_list
+        hp.latest_position = s.latest_position
+
+        self.assertEqual(model.apply_target(s), 0)
+        self.assertTrue(hp.is_gauge())
+        self.assertEqual(model.apply_target(hp), 0)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

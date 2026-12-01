@@ -39,7 +39,9 @@ from app.domain.runtime_toggle import (
     normalize_runtime_toggle_trigger,
     runtime_toggle_member_count,
 )
-from app.engine.processor import KeystrokeProcessor
+from app.domain.gauge import gauge_value_text
+from app.domain.run_composition import NAMESPACE_SEP
+from app.engine.processor import GaugeReading, KeystrokeProcessor
 from app.platform.input_router import InputListener, InputRouter
 from app.platform.mac_hotkey_tap import MacHotkeyTapListener
 from app.platform.mac_key_poll import MacKeyPollListener
@@ -98,6 +100,7 @@ class RunHost(Protocol):
     def selection(self) -> RunSelection: ...
     def on_run_state_changed(self) -> None: ...
     def on_status_changed(self) -> None: ...
+    def on_gauge_values_changed(self) -> None: ...
     def before_start(self) -> None: ...
     def refresh_processes(self) -> None: ...
     def defer(self, action: Callable[[], None]) -> None: ...
@@ -150,6 +153,25 @@ def runnable_events(events: list[EventModel]) -> list[EventModel]:
 
 def events_with_processor_inputs(events: list[EventModel]) -> list[EventModel]:
     return [evt for evt in events if evt.has_processor_inputs()]
+
+
+def gauge_readings_text(readings: list[GaugeReading]) -> str:
+    """실행 창 한 줄: 'HP 7/10 (70%) · MP ?/5'.
+
+    실행 중 이름은 '{프로필}/{이름}'이다. 이름만 보이고, 여러 프로필에 같은 이름이
+    있을 때만 프로필을 붙인다.
+    """
+
+    def local(name: str) -> str:
+        return name.split(NAMESPACE_SEP, 1)[-1]
+
+    locals_ = [local(name) for name, _, _ in readings]
+    return " · ".join(
+        gauge_value_text(
+            short if locals_.count(short) == 1 else name, value, cells
+        )
+        for (name, value, cells), short in zip(readings, locals_, strict=True)
+    )
 
 
 def legacy_run_profiles(state: dict[str, object]) -> list[str]:
@@ -214,6 +236,8 @@ class RunController:
         # 실행 중 대상 pid. macOS tap/poll 스레드가 UI를 읽지 않도록 시작 때 잡는다.
         self._run_pid: int | None = None
         self.terminate_event = threading.Event()
+        # 실행 창에 보이는 게이지 현재 값. 실행 중에만 채워진다.
+        self.gauge_text = ""
 
         self.start_stop_mouse_listener: InputListener | None = None
         self.runtime_toggle_mouse_listener: InputListener | None = None
@@ -1060,6 +1084,7 @@ class RunController:
             mod_keys,
             self.terminate_event,
             on_target_lost=self.report_target_process_lost,
+            on_gauge_values=self.report_gauge_values,
         )
         if not self.keystroke_processor.event_data_list:
             self.keystroke_processor = None
@@ -1081,6 +1106,20 @@ class RunController:
         같은 이름의 새 프로세스를 찾게 한다."""
         self.router.post(lambda: self.follow_restarted_target(pid))
 
+    def report_gauge_values(self, readings: list[GaugeReading]) -> None:
+        """processor 스레드에서 불린다. 표시는 메인 스레드에서 한다."""
+        processor = self.keystroke_processor
+        self.router.post(lambda: self.show_gauge_values(processor, readings))
+
+    def show_gauge_values(
+        self, processor: KeystrokeProcessor | None, readings: list[GaugeReading]
+    ) -> None:
+        # 중지 뒤에 도착한 이전 실행의 값은 버린다.
+        if not self.is_running or processor is None or processor is not self.keystroke_processor:
+            return
+        self.gauge_text = gauge_readings_text(readings)
+        self.host.on_gauge_values_changed()
+
     def follow_restarted_target(self, lost_pid: int) -> None:
         """실행 중 대상 앱을 재시작했으면 새 PID로 이어서 입력한다."""
         processor = self.keystroke_processor
@@ -1100,6 +1139,7 @@ class RunController:
             self.keystroke_processor = None
         self.terminate_event.set()
         self.reset_runtime_toggle_session()
+        self.gauge_text = ""
         if platform.system() != "Darwin" or not self.settings.toggle_start_stop_mac:
             self.setup_event_handlers()
 

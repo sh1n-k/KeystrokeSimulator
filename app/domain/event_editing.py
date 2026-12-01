@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.domain.capture_geometry import CaptureResult
+from app.domain.gauge import MIN_GAUGE_CELLS
 from app.domain.models import EventModel
 from app.domain.profile_events import event_has_screen
 from app.domain.validation import MIN_REGION_SIZE, region_limits
@@ -12,17 +13,20 @@ from app.utils.i18n import txt
 def event_issues(event: EventModel) -> list[str]:
     """실행되지 않는 이유. 비어 있으면 실행할 수 있다."""
     issues: list[str] = []
+    if event.is_gauge():
+        return gauge_issues(event)
+    has_conditions = bool(event.conditions or event.gauge_conditions)
     if event.execute_action:
         if not event.wait_action and not (event.key_to_enter or "").strip():
             issues.append(txt("No input key: this action cannot run.", "키 없음: 이 동작은 실행되지 않습니다."))
-        if not event_has_screen(event) and not event.conditions:
+        if not event_has_screen(event) and not has_conditions:
             issues.append(
                 txt(
                     "Add a condition or capture a screen trigger.",
                     "조건을 추가하거나 화면 트리거를 캡처하세요.",
                 )
             )
-    elif not event_has_screen(event) and not event.conditions:
+    elif not event_has_screen(event) and not has_conditions:
         issues.append(
             txt(
                 "A state needs a screen or a condition.",
@@ -37,6 +41,29 @@ def event_issues(event: EventModel) -> list[str]:
             txt(
                 "The screen capture is incomplete. Capture again.",
                 "화면 캡처가 불완전합니다. 다시 캡처하세요.",
+            )
+        )
+    return issues
+
+
+def gauge_issues(event: EventModel) -> list[str]:
+    """게이지가 실행에 로드되지 않는 이유."""
+    issues: list[str] = []
+    if not event_has_screen(event) or event.ref_pixel_value is None:
+        issues.append(
+            txt(
+                "Capture the first cell (its color is the fill color).",
+                "첫 칸을 캡처하세요(그 색이 채움 색입니다).",
+            )
+        )
+    if event.gauge_end_position is None:
+        issues.append(txt("Set the last cell.", "마지막 칸을 지정하세요."))
+    if int(event.gauge_cells or 0) < MIN_GAUGE_CELLS:
+        issues.append(
+            txt(
+                "A gauge needs at least {n} cells.",
+                "게이지는 {n}칸 이상이어야 합니다.",
+                n=MIN_GAUGE_CELLS,
             )
         )
     return issues
@@ -73,7 +100,8 @@ def clear_capture(event: EventModel) -> None:
     event.clicked_position = None
     event.held_screenshot = None
     event.ref_pixel_value = None
-    event.match_mode = "pixel"
+    if not event.is_gauge():
+        event.match_mode = "pixel"
     event.invert_match = False
     event.region_size = None
 

@@ -154,5 +154,70 @@ class TestGaugeReferences(unittest.TestCase):
         self.assertNotIn("MP", copy.gauge_conditions)
 
 
+class TestGaugeDisplay(unittest.TestCase):
+    def setUp(self):
+        set_language("en")
+
+    def test_row_detail_badges_and_summary(self):
+        from app.domain.display_text import condition_summary, row_badges, row_detail
+
+        hp = _gauge()
+        self.assertEqual(row_detail(hp), "10 cells")
+        self.assertIn("gauge", row_badges(hp, referenced=False, toggle_enabled=False))
+        potion = EventModel(
+            event_name="Potion",
+            key_to_enter="A",
+            conditions={"Buff": False},
+            gauge_conditions={"HP": GaugeCondition(max_cells=3, drop=True)},
+        )
+        self.assertEqual(condition_summary(potion), "!Buff · HP ≤3 drop")
+        self.assertNotIn(
+            "no trigger", row_badges(potion, referenced=False, toggle_enabled=False)
+        )
+
+    def test_event_issues(self):
+        from app.domain.event_editing import clear_capture, event_issues
+
+        self.assertEqual(event_issues(_gauge()), [])
+        self.assertEqual(
+            event_issues(_gauge(gauge_end_position=None)), ["Set the last cell."]
+        )
+        bare = _gauge()
+        clear_capture(bare)
+        self.assertTrue(bare.is_gauge())
+        self.assertEqual(
+            event_issues(bare), ["Capture the first cell (its color is the fill color)."]
+        )
+        action = EventModel(
+            event_name="Potion",
+            key_to_enter="A",
+            gauge_conditions={"HP": GaugeCondition(max_cells=3)},
+        )
+        self.assertEqual(event_issues(action), [])
+
+    def test_graph_edges(self):
+        from app.domain.event_graph_layout import build_graph
+        from app.domain.models import ProfileModel
+
+        profile = ProfileModel(
+            event_list=[
+                _gauge(),
+                EventModel(
+                    event_name="Potion",
+                    gauge_conditions={
+                        "HP": GaugeCondition(min_cells=4, max_cells=6),
+                        "Gone": GaugeCondition(drop=False),
+                    },
+                ),
+            ]
+        )
+        nodes, edges = build_graph(profile)
+        self.assertEqual(
+            [(e.src, e.dst, e.state, e.label) for e in edges],
+            [("evt_0", "evt_1", None, "4~6"), ("missing_0", "evt_1", None, "!drop")],
+        )
+        self.assertTrue(nodes[-1].missing)
+
+
 if __name__ == "__main__":
     unittest.main()

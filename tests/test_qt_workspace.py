@@ -9,13 +9,13 @@ from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QSpinBox, QWidget
 
 from tests.qt_support import qt_app
 from tests.test_capture_controller import FakeCapturer
 
 from app.domain.capture_geometry import CaptureResult
-from app.domain.models import EventModel, ProfileModel, UserSettings
+from app.domain.models import EventModel, GaugeCondition, ProfileModel, UserSettings
 from app.storage.profile_storage import load_profile, save_profile
 from app.storage.run_sets_storage import get_run_set, upsert_run_set
 from app.ui.capture_hud import open_quick_capture
@@ -345,6 +345,79 @@ class TestEditing(WorkspaceWindowCase):
         added = self.event("Buff")
         self.assertFalse(added.execute_action)
         self.assertEqual(self.ws.tree.selected_events(), [added])
+
+    def _capture(self, position=(100, 50), color=(200, 0, 0)) -> CaptureResult:
+        return CaptureResult(
+            position=position,
+            capture_size=(5, 5),
+            image=Image.new("RGB", (5, 5), color),
+            pixel=(0, 0),
+            color=color,
+        )
+
+    def test_gauge_from_hud_then_last_cell_and_conditions(self) -> None:
+        with patch("app.ui.capture_hud.CaptureHud") as hud:
+            self.ws.btn_add_gauge.click()
+        kwargs = hud.call_args.kwargs
+        self.assertEqual(kwargs["name"], "Gauge")
+        kwargs["on_name_change"]("HP")
+        kwargs["on_apply"](self._capture())
+
+        hp = self.event("HP")
+        self.assertTrue(hp.is_gauge())
+        self.assertEqual(self.ws.tree.selected_events(), [hp])
+        detail = self.ws.detail
+        self.assertFalse(detail.gauge_box.isHidden())
+        self.assertTrue(detail.cond_box.isHidden())
+        self.assertTrue(detail.gauge_cond_box.isHidden())
+        self.assertFalse(detail.lbl_kind_gauge.isHidden())
+        self.assertTrue(detail.radio_rule.isHidden())
+        self.assertEqual(detail.btn_capture.text(), "Capture first cell…")
+        self.assertIn("Set the last cell.", detail.lbl_issues.text())
+
+        with patch("app.ui.capture_hud.CaptureHud") as hud:
+            detail.btn_gauge_end.click()
+        hud.call_args.kwargs["on_apply"](self._capture(position=(190, 50)))
+        self.assertEqual(hp.gauge_end_position, (190, 50))
+        self.assertEqual(detail.lbl_gauge_end.text(), "(100, 50) → (190, 50)")
+        self.assertTrue(detail.lbl_issues.isHidden())
+
+        detail.spin_gauge_cells.setValue(5)
+        self.assertEqual(hp.gauge_cells, 5)
+        detail.spin_drop_cells.setValue(2)
+        self.assertEqual(hp.gauge_drop_cells, 2)
+
+        loose = self.event("loose")
+        self.ws.tree.select([loose])
+        self.assertTrue(detail.gauge_box.isHidden())
+        self.assertFalse(detail.gauge_cond_box.isHidden())
+        self.assertTrue(detail.gauge_cond_table.isHidden())
+        detail._fill_gauge_condition_menu()
+        (action,) = detail.gauge_cond_menu.actions()
+        self.assertEqual(action.text(), "HP")
+        action.trigger()
+        self.assertEqual(loose.gauge_conditions, {"HP": GaugeCondition(max_cells=1)})
+
+        table = detail.gauge_cond_table
+        self.assertFalse(table.isHidden())
+        lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
+        self.assertEqual((lo.text(), hi.maximum()), ("—", 5))
+        lo.setValue(3)  # 최소 3 > 최대 1: 거부하고 되돌린다
+        self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=1))
+        self.assertFalse(detail.lbl_gauge_cond_error.isHidden())
+        lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
+        hi.setValue(4)
+        self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=4))
+        drop = table.cellWidget(0, 2)
+        drop.setCurrentIndex(1)
+        drop.activated.emit(1)
+        self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=4, drop=True))
+        self.flush()
+        saved = next(e for e in self.saved() if e.event_name == "loose")
+        self.assertEqual(saved.gauge_conditions, loose.gauge_conditions)
+
+        table.cellWidget(0, 3).click()
+        self.assertEqual(loose.gauge_conditions, {})
 
     def test_wait_item_in_key_combo_sets_wait_action(self) -> None:
         event = self.event("02 b")

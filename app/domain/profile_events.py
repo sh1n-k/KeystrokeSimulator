@@ -266,12 +266,17 @@ def apply_target_to_same_area(
     events: Iterable[EventModel], source: EventModel
 ) -> int:
     """같은 캡처 위치의 다른 이벤트에 대상 픽셀·매칭 방식을 옮긴다."""
-    if source.latest_position is None or source.clicked_position is None:
+    if (
+        source.latest_position is None
+        or source.clicked_position is None
+        or source.is_gauge()
+    ):
         return 0
     count = 0
     for event in events:
         if (
             event is source
+            or event.is_gauge()
             or event.latest_position != source.latest_position
             or event.held_screenshot is None
         ):

@@ -13,6 +13,8 @@ from app.utils.i18n import txt
 
 MIN_GAUGE_CELLS = 2
 MAX_GAUGE_CELLS = 100
+GAUGE_DROP_WINDOW_MIN_MS = 100
+GAUGE_DROP_WINDOW_MAX_MS = 10_000
 
 
 def gauge_start_position(event: EventModel) -> Position | None:

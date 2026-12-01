@@ -170,7 +170,15 @@ def render_profile_graph(profile: ProfileModel, profile_name: str) -> Image.Imag
         if edge.src not in positions or edge.dst not in positions:
             continue
         offset = edge_offsets.get((edge.src, edge.dst), 0.0)
-        _draw_edge(draw, positions[edge.src], positions[edge.dst], edge.state, font_small, offset)
+        _draw_edge(
+            draw,
+            positions[edge.src],
+            positions[edge.dst],
+            edge.state,
+            font_small,
+            offset,
+            edge.label,
+        )
 
     # Z3: Nodes (with badges)
     for node in nodes:
@@ -284,6 +292,7 @@ def _draw_edge(
     state: bool | None,
     font_small: FontLike,
     offset: float = 0.0,
+    edge_label: str = "",
 ) -> None:
     sx, sy = src_pos
     tx, ty = dst_pos
@@ -303,7 +312,7 @@ def _draw_edge(
         label = "Inactive"
     else:
         color = EDGE_UNKNOWN
-        label = ""
+        label = edge_label
 
     control = calc_control_point(start, end, offset)
     mid = _draw_bezier_arrow(draw, start, end, control, color)
@@ -574,6 +583,10 @@ def _profile_hash(profile: ProfileModel) -> str:
                 "use_event": evt.use_event,
                 "execute_action": evt.execute_action,
                 "conditions": evt.conditions,
+                "gauge_conditions": {
+                    name: [cond.min_cells, cond.max_cells, cond.drop]
+                    for name, cond in evt.gauge_conditions.items()
+                },
             }
         )
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)

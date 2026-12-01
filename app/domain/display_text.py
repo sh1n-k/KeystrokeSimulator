@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from app.domain.gauge import gauge_condition_text
 from app.domain.models import EventModel
 from app.domain.profile_events import (
     EventSection,
@@ -80,6 +81,9 @@ def section_note(section: EventSection) -> str:
 def condition_summary(event: EventModel, limit: int = COND_SUMMARY_CHARS) -> str:
     """조건 요약. 꺼짐이 필요한 조건은 앞에 !를 붙인다."""
     parts = [name if state else f"!{name}" for name, state in event.conditions.items()]
+    parts.extend(
+        gauge_condition_text(name, cond) for name, cond in event.gauge_conditions.items()
+    )
     text = " · ".join(parts)
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -130,6 +134,8 @@ def bulk_condition_view(count: int) -> BulkConditionView:
 
 
 def row_detail(event: EventModel) -> str:
+    if event.is_gauge():
+        return txt("{n} cells", "{n}칸", n=event.gauge_cells)
     if event.execute_action or event.is_derived_state():
         return condition_summary(event)
     if event.latest_position is not None and event.clicked_position is not None:
@@ -147,6 +153,8 @@ def row_badges(
         badges.append(txt("off", "꺼짐"))
     if event_needs_attention(event):
         badges.append(txt("no key", "키 없음"))
+    if event.is_gauge():
+        badges.append(txt("gauge", "게이지"))
     if event.is_derived_state():
         badges.append(txt("derived", "파생"))
     elif not event.execute_action and not event_has_screen(event):
@@ -155,6 +163,7 @@ def row_badges(
         event.execute_action
         and not event_has_screen(event)
         and not event.conditions
+        and not event.gauge_conditions
     ):
         badges.append(txt("no trigger", "조건·화면 없음"))
     if event.execute_action and referenced:

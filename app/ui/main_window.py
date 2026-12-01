@@ -198,6 +198,12 @@ class RunWindow(QMainWindow):
         status_row.addWidget(self.lbl_status, 1)
         status_row.addWidget(self.btn_status_fix)
         root.addLayout(status_row)
+        # 실행 중 게이지 현재 값(예: HP 7/10 (70%)). 게이지가 없거나 멈추면 숨긴다.
+        self.lbl_gauges = QLabel()
+        self.lbl_gauges.setWordWrap(True)
+        style.caption(self.lbl_gauges)
+        self.lbl_gauges.hide()
+        root.addWidget(self.lbl_gauges)
         root.addStretch(1)
 
         dock = QHBoxLayout()
@@ -414,6 +420,14 @@ class RunWindow(QMainWindow):
     def on_status_changed(self) -> None:
         self._update_status()
 
+    def on_gauge_values_changed(self) -> None:
+        self._update_gauges()
+
+    def _update_gauges(self) -> None:
+        text = self.run.gauge_text if self.run.is_running else ""
+        self.lbl_gauges.setText(text)
+        self.lbl_gauges.setVisible(bool(text))
+
     def before_start(self) -> None:
         hud = self.quick_hud
         is_open = getattr(hud, "is_open", None)
@@ -551,6 +565,7 @@ class RunWindow(QMainWindow):
             self.btn_status_fix.hide()
         self._missing_permissions = list(snapshot.get("missing_permissions", []))
         self.lbl_run_status.setText(self.run.run_dock_text(running))
+        self._update_gauges()
 
     @staticmethod
     def _status_action_label(action: StatusAction) -> str:
