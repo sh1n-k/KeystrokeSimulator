@@ -74,6 +74,8 @@ def render_gauge_points(
     states: Sequence[str],
     colors: Mapping[str, str],
     max_width: int,
+    *,
+    max_height: int | None = None,
 ) -> Image.Image:
     """게이지 측정점을 칸 판정 색의 십자선으로 그린다.
 
@@ -81,7 +83,8 @@ def render_gauge_points(
     그린다. 판정이 없는 점(캡처 밖)은 그리지 않는다.
     """
     res = image.convert("RGB")
-    scale = max(1, min(4, max_width // max(1, res.width)))
+    max_h = max_height or max_width * 4
+    scale = max(1, min(4, max_width // max(1, res.width), max_h // max(1, res.height)))
     if scale > 1:
         resize = cast(Any, res).resize
         res = cast(Image.Image, resize((res.width * scale, res.height * scale), Image.Resampling.NEAREST))
@@ -96,8 +99,8 @@ def render_gauge_points(
             # 어느 배경에서도 보이도록 검은 테두리 위에 판정 색을 겹친다.
             draw.line([(cx - arm * dx, cy - arm * dy), (cx + arm * dx, cy + arm * dy)], fill="black", width=3)
             draw.line([(cx - arm * dx, cy - arm * dy), (cx + arm * dx, cy + arm * dy)], fill=color, width=1)
-    if res.width > max_width:
-        res.thumbnail((max_width, max_width * res.height // res.width + 1))
+    if res.width > max_width or res.height > max_h:
+        res.thumbnail((max_width, max_h))
     return res
 
 

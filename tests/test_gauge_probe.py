@@ -1,6 +1,4 @@
 import unittest
-from unittest.mock import patch
-
 from app.engine.gauge_probe import GaugeProbeRequest, probe_rect, run_gauge_probe
 from tests.helpers import make_image_frame, set_frame_pixel
 
@@ -20,11 +18,6 @@ class _Backend:
 
 
 class TestGaugeProbe(unittest.TestCase):
-    def setUp(self):
-        patcher = patch("app.engine.gauge_probe.platform.system", return_value="Windows")
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     def _request(self, empty=(60, 60, 60)):
         return GaugeProbeRequest(points=((100, 50), (110, 50), (120, 50)), fill_rgb=(200, 0, 0), empty_rgb=empty)
 
@@ -47,6 +40,11 @@ class TestGaugeProbe(unittest.TestCase):
         no_empty = run_gauge_probe(self._request(empty=None), opener=lambda groups: _Backend([frame]))
         self.assertEqual(no_empty.value, 1)
 
+    def test_rect_is_clipped_to_screen_bounds(self):
+        rect = probe_rect(((5, 5), (25, 5)), (20, 100))
+        self.assertEqual(rect, {"left": 0, "top": 0, "width": 20, "height": 18})
+        self.assertIsNone(probe_rect(((500, 5),), (20, 100)))
+
     def test_capture_failures(self):
         probe = run_gauge_probe(self._request(), opener=lambda groups: _Backend([]), timeout_s=0.1)
         self.assertEqual(probe.error, "capture")
@@ -55,6 +53,14 @@ class TestGaugeProbe(unittest.TestCase):
             raise RuntimeError("no permission")
 
         self.assertEqual(run_gauge_probe(self._request(), opener=broken).error, "capture")
+
+        class _Raising(_Backend):
+            def grab(self, groups):
+                raise RuntimeError("stream died")
+
+        raising = _Raising([])
+        self.assertEqual(run_gauge_probe(self._request(), opener=lambda g: raising).error, "capture")
+        self.assertTrue(raising.closed)
 
 
 if __name__ == "__main__":

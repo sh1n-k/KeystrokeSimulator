@@ -70,6 +70,8 @@ WAIT_KEY_ITEM = "__wait__"
 PANEL_WIDTH = 340
 # 일괄 조건 표의 값 열 폭(px).
 BULK_VALUE_COLUMN = 40
+# 점 위치 확인 미리보기 최대 높이(px). 세로 게이지가 패널을 넘지 않게 한다.
+GAUGE_PROBE_MAX_HEIGHT = 240
 
 
 def pil_to_pixmap(image: Image.Image) -> QPixmap:
@@ -126,6 +128,7 @@ class EventDetailPanel(QScrollArea):
         self._syncing = False
         # 마지막 점 위치 확인: (게이지, 측정 당시 설정). 설정이 바뀌면 결과를 숨긴다.
         self._probe_key: tuple[EventModel, tuple[object, ...]] | None = None
+        self._probe_pending: EventModel | None = None
         self.gauge_probe_done.connect(self._show_gauge_probe)
 
         self.setWidgetResizable(True)
@@ -802,10 +805,25 @@ class EventDetailPanel(QScrollArea):
             self.lbl_gauge_empty_swatch.setStyleSheet("border: 1px solid palette(mid);")
             self.lbl_gauge_empty.setText(txt("Not set", "지정 안 됨"))
         self.btn_gauge_empty_clear.setEnabled(empty is not None)
+        running = self.running_getter()
         self.btn_gauge_probe.setEnabled(
-            bool(self.model.gauge_points(event)) and event.ref_pixel_value is not None
+            bool(self.model.gauge_points(event))
+            and event.ref_pixel_value is not None
+            and self._probe_pending is None
+            and not running
         )
-        if self._probe_key != (event, self._gauge_probe_settings(event)):
+        self.btn_gauge_probe.setToolTip(
+            txt("Stop running to check points.", "점 위치 확인은 중지한 뒤에 할 수 있습니다.")
+            if running
+            else txt(
+                "Read the gauge on the screen now and mark each measuring point.",
+                "지금 화면에서 게이지를 읽고 측정점을 표시합니다.",
+            )
+        )
+        if self._probe_pending is None and self._probe_key != (
+            event,
+            self._gauge_probe_settings(event),
+        ):
             self._clear_gauge_probe()
         start = gauge_start_position(event)
         end = event.gauge_end_position
@@ -1224,21 +1242,31 @@ class EventDetailPanel(QScrollArea):
 
         def on_done(probe: GaugeProbe) -> None:
             # 작업 스레드에서 불린다. 시그널로 메인 스레드에 넘긴다.
-            self.gauge_probe_done.emit((event, settings), probe)
+            try:
+                self.gauge_probe_done.emit((event, settings), probe)
+            except RuntimeError:
+                pass  # 패널이 먼저 닫혔다
 
+        if self._probe_pending is not None or self.running_getter():
+            return
         # 결과가 먼저 도착해도 덮어쓰지 않도록 읽는 중 표시를 먼저 한다.
+        self._probe_pending = event
         self.btn_gauge_probe.setEnabled(False)
         self.lbl_gauge_probe.setText(txt("Reading the screen…", "화면을 읽는 중…"))
         if not self.model.probe_gauge(event, on_done):
+            self._probe_pending = None
             self.btn_gauge_probe.setEnabled(True)
             self.lbl_gauge_probe.setText("")
 
     def _show_gauge_probe(self, key: object, probe: object) -> None:
         event, settings = cast(tuple[EventModel, tuple[object, ...]], key)
         result = cast(GaugeProbe, probe)
+        self._probe_pending = None
         if self.current is not event:
+            self._clear_gauge_probe()
+            self._refresh_gauge()
             return
-        self.btn_gauge_probe.setEnabled(True)
+        self.btn_gauge_probe.setEnabled(not self.running_getter())
         if settings != self._gauge_probe_settings(event):
             self._clear_gauge_probe()  # 읽는 동안 설정이 바뀌었다
             return
@@ -1255,7 +1283,12 @@ class EventDetailPanel(QScrollArea):
             return
         points = result.relative_points(self.model.gauge_points(event))
         shown = render_gauge_points(
-            result.image, points, result.states, tokens.GAUGE_POINT_COLORS, PANEL_WIDTH - 40
+            result.image,
+            points,
+            result.states,
+            tokens.GAUGE_POINT_COLORS,
+            PANEL_WIDTH - 40,
+            max_height=GAUGE_PROBE_MAX_HEIGHT,
         )
         self.lbl_gauge_probe_image.setPixmap(pil_to_pixmap(shown))
         self.lbl_gauge_probe_image.setFixedSize(shown.width + 2, shown.height + 2)

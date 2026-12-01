@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import platform
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -33,6 +34,7 @@ from app.domain.gauge import (
     rescale_gauge_conditions,
 )
 from app.engine.gauge_probe import GaugeProbe, GaugeProbeRequest, run_gauge_probe
+from app.platform.system import MonitorUtils
 from app.domain.models import EventModel, GaugeCondition, ProfileModel
 from app.domain.profile_events import (
     apply_target_to_same_area,
@@ -96,9 +98,11 @@ class _GaugeCellsStreak:
 
     gauge: EventModel
     base_cells: int
+    base_drop_cells: int
     base: dict[int, GaugeCondition]
-    undo_pushes: int
+    undo_entry: object
     cells: int = 0
+    drop_cells: int = 0
     conditions: dict[int, GaugeCondition] = field(default_factory=lambda: {})
 
 
@@ -180,8 +184,6 @@ class WorkspaceModel:
         self.save_detail = ""
         self.saved_at = ""
         self._undo: list[tuple[str, list[EventModel]]] = []
-        # 되돌리기 지점을 남긴 횟수. 칸 수 연속 변경이 끊겼는지 판단한다.
-        self._undo_pushes = 0
         self._gauge_cells_streak: _GaugeCellsStreak | None = None
         self._last_saved_fingerprint: tuple[object, ...] | None = None
         self._cancel_autosave: CancelTimer | None = None
@@ -527,7 +529,6 @@ class WorkspaceModel:
     def push_undo(self, label: str) -> None:
         self._undo.append((label, snapshot_events(self.profile.event_list)))
         del self._undo[:-UNDO_LIMIT]
-        self._undo_pushes += 1
 
     @property
     def undo_label(self) -> str | None:
@@ -1145,24 +1146,30 @@ class WorkspaceModel:
         if (
             streak is None
             or streak.gauge is not event
-            or streak.undo_pushes != self._undo_pushes
+            # 그 사이 다른 되돌리기 지점이 생겼으면(다른 편집) 연속 변경이 끝났다.
             or not self._undo
+            or self._undo[-1] is not streak.undo_entry
             or streak.cells != event.gauge_cells
+            or streak.drop_cells != event.gauge_drop_cells
             or streak.conditions != self._gauge_condition_snapshot(name)
         ):
+            base_cells, base_drop = int(event.gauge_cells), int(event.gauge_drop_cells)
+            base = self._gauge_condition_snapshot(name)
             self.push_undo(txt("cells", "칸 수"))
             streak = _GaugeCellsStreak(
                 gauge=event,
-                base_cells=int(event.gauge_cells),
-                base=self._gauge_condition_snapshot(name),
-                undo_pushes=self._undo_pushes,
+                base_cells=base_cells,
+                base_drop_cells=base_drop,
+                base=base,
+                undo_entry=self._undo[-1],
             )
         event.gauge_cells = cells
-        event.gauge_drop_cells = min(int(event.gauge_drop_cells), cells)
+        event.gauge_drop_cells = min(streak.base_drop_cells, cells)
         changed = rescale_gauge_conditions(
             self.profile.event_list, name, streak.base_cells, cells, base=streak.base
         )
         streak.cells = cells
+        streak.drop_cells = event.gauge_drop_cells
         streak.conditions = self._gauge_condition_snapshot(name)
         self._gauge_cells_streak = streak
         self._event_changed()
@@ -1228,16 +1235,27 @@ class WorkspaceModel:
         if not points or fill is None or len(fill) < 3:
             return False
         empty = event.gauge_empty_value
+        bounds = (
+            MonitorUtils.get_primary_size() if platform.system() == "Darwin" else None
+        )
         request = GaugeProbeRequest(
             points=tuple(points),
             fill_rgb=(int(fill[0]), int(fill[1]), int(fill[2])),
             empty_rgb=(int(empty[0]), int(empty[1]), int(empty[2]))
             if empty is not None and len(empty) >= 3
             else None,
+            screen_bounds=bounds,
         )
-        threading.Thread(
-            target=lambda: on_done(run_gauge_probe(request)), daemon=True
-        ).start()
+
+        def work() -> None:
+            try:
+                result = run_gauge_probe(request)
+            except Exception as exc:
+                logger.warning(f"Gauge probe failed: {exc}")
+                result = GaugeProbe(error="capture")
+            on_done(result)
+
+        threading.Thread(target=work, daemon=True).start()
         return True
 
     def set_gauge_drop(self, event: EventModel, window_ms: int, cells: int) -> None:

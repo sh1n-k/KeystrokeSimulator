@@ -405,6 +405,10 @@ class TestEditing(WorkspaceWindowCase):
         self.assertEqual(hp.gauge_empty_value, (60, 60, 60))
         self.assertEqual(detail.lbl_gauge_empty.text(), "60,60,60")
         self.assertTrue(detail.lbl_gauge_probe_image.isHidden())  # 설정이 바뀌면 결과를 숨긴다
+        self.host.run.is_running = True
+        detail.refresh()
+        self.assertFalse(detail.btn_gauge_probe.isEnabled())  # 실행 중에는 확인하지 않는다
+        self.host.run.is_running = False
         self.assertTrue(detail.lbl_issues.isHidden())
 
         detail.spin_gauge_cells.setValue(5)

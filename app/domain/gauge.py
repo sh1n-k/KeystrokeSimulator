@@ -214,7 +214,7 @@ def gauge_percent_text(condition: GaugeCondition, cells: int | None) -> str:
         return ""
 
     def pct(value: int) -> str:
-        return f"{round(value * 100 / cells)}"
+        return f"{math.floor(value * 100 / cells + 0.5)}"
 
     lo, hi = condition.min_cells, condition.max_cells
     if lo is None and hi is None:

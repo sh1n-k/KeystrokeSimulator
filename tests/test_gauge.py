@@ -190,6 +190,9 @@ class TestGaugeEmptyColorAndRescale(unittest.TestCase):
         self.assertEqual(gauge_percent_text(GaugeCondition(min_cells=1), 3), "≥33%")
         self.assertEqual(gauge_percent_text(GaugeCondition(drop=True), 10), "")
         self.assertEqual(gauge_percent_text(GaugeCondition(max_cells=3), None), "")
+        # .5는 올린다(8칸: 12.5% → 13%, 37.5% → 38%)
+        self.assertEqual(gauge_percent_text(GaugeCondition(min_cells=1, max_cells=1), 8), "=13%")
+        self.assertEqual(gauge_percent_text(GaugeCondition(min_cells=3, max_cells=3), 8), "=38%")
 
     def test_render_gauge_points(self):
         from PIL import Image
@@ -203,6 +206,10 @@ class TestGaugeEmptyColorAndRescale(unittest.TestCase):
         self.assertEqual(shown.size, (160, 40))  # 4배
         self.assertEqual(shown.getpixel((5 * 4 + 2, 5 * 4 + 2)), (0, 255, 0))
         self.assertEqual(shown.getpixel((35 * 4 + 2, 5 * 4 + 2)), (0, 0, 0))
+        tall = render_gauge_points(
+            Image.new("RGB", (25, 300)), [(12, 10)], ["filled"], {"filled": "#00ff00"}, 300, max_height=240
+        )
+        self.assertLessEqual(tall.height, 240)
 
 
 class TestGaugeDisplay(unittest.TestCase):
@@ -245,6 +252,9 @@ class TestGaugeDisplay(unittest.TestCase):
             gauge_conditions={"HP": GaugeCondition(max_cells=3)},
         )
         self.assertEqual(event_issues(action), [])
+        clash = _gauge(gauge_empty_value=(255, 0, 0))
+        self.assertFalse(clash.has_processor_inputs())
+        self.assertIn("same as the fill color", event_issues(clash)[0])
 
     def test_graph_edges(self):
         from app.domain.event_graph_layout import build_graph

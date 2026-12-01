@@ -1213,11 +1213,26 @@ class TestGauge(ModelCase):
         model.set_gauge_cells(hp, 10)
         self.assertEqual(potion.gauge_conditions["HP"], GaugeCondition(max_cells=4))
 
-    def test_cells_change_clamps_drop_cells(self):
+    def test_cells_change_clamps_drop_cells_from_streak_base(self):
         model = self.make([gauge(gauge_drop_cells=5)])
         (hp,) = model.profile.event_list
         model.set_gauge_cells(hp, 3)
         self.assertEqual(hp.gauge_drop_cells, 3)
+        model.set_gauge_cells(hp, 10)  # 같은 연속 변경: 처음 값(5)으로 돌아온다
+        self.assertEqual(hp.gauge_drop_cells, 5)
+
+    def test_noop_edit_does_not_break_cells_streak(self):
+        model = self.make(
+            [gauge(), rule("Potion", gauge_conditions={"HP": GaugeCondition(max_cells=3)})]
+        )
+        hp, potion = model.profile.event_list
+        model.set_gauge_cells(hp, 4)
+        model.apply_target(potion)  # 바뀐 것이 없어 되돌리기 지점을 지운다
+        model.set_gauge_cells(hp, 10)
+        self.assertEqual(potion.gauge_conditions["HP"], GaugeCondition(max_cells=3))
+        self.assertEqual(model.undo_label, "cells")
+        model.undo()
+        self.assertIsNone(model.undo_label)
 
     def test_empty_color_capture_and_clear_are_undoable(self):
         model = self.make([gauge()])
@@ -1234,6 +1249,21 @@ class TestGauge(ModelCase):
         self.assertIsNone(hp.gauge_empty_value)
         model.undo()
         self.assertEqual(model.profile.event_list[0].gauge_empty_value, (60, 60, 60))
+
+    def test_probe_failure_still_reports_back(self):
+        import threading
+        from unittest.mock import patch
+
+        model = self.make([gauge()])
+        (hp,) = model.profile.event_list
+        done = threading.Event()
+        received = []
+        with patch(
+            "app.presenters.workspace_model.run_gauge_probe", side_effect=RuntimeError("boom")
+        ):
+            model.probe_gauge(hp, lambda p: (received.append(p), done.set()))
+            self.assertTrue(done.wait(2))
+        self.assertEqual(received[0].error, "capture")
 
     def test_probe_gauge_runs_off_thread_with_event_settings(self):
         import threading

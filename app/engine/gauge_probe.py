@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import platform
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -18,7 +17,6 @@ from PIL import Image
 from app.domain.gauge import CellState, classify_cell, gauge_value_from_states
 from app.domain.models import Position
 from app.engine.screen_backend import ScreenBackend, open_screen_backend
-from app.platform.system import MonitorUtils
 
 # 측정점 둘레 여백(px). 칸 모양이 보이도록 조금 넓게 찍는다.
 PROBE_PADDING = 12
@@ -31,6 +29,9 @@ class GaugeProbeRequest:
     points: tuple[Position, ...]  # 화면 절대 좌표
     fill_rgb: tuple[int, int, int]
     empty_rgb: tuple[int, int, int] | None
+    # macOS 주 화면 크기(SCStream이 화면 밖 영역을 거부한다). NSScreen은 메인
+    # 스레드에서 읽어 넣는다. Windows는 None.
+    screen_bounds: Position | None = None
 
 
 @dataclass(frozen=True)
@@ -66,8 +67,7 @@ def run_gauge_probe(
     timeout_s: float = 2.0,
     opener: Callable[[list[dict[str, object]]], ScreenBackend] = open_screen_backend,
 ) -> GaugeProbe:
-    bounds = MonitorUtils.get_primary_size() if platform.system() == "Darwin" else None
-    rect = probe_rect(request.points, bounds)
+    rect = probe_rect(request.points, request.screen_bounds)
     if rect is None:
         return GaugeProbe(error="outside")
     group: dict[str, object] = {"rect": rect, "events": []}
@@ -85,6 +85,8 @@ def run_gauge_probe(
                 frame = frames[0]
                 break
             time.sleep(0.05)
+    except Exception as exc:
+        logger.warning(f"Gauge probe could not read the screen: {exc}")
     finally:
         backend.close()
     if frame is None:

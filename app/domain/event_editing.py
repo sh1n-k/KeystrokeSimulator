@@ -58,6 +58,13 @@ def gauge_issues(event: EventModel) -> list[str]:
         )
     if event.gauge_end_position is None:
         issues.append(txt("Set the last cell.", "마지막 칸을 지정하세요."))
+    if event.gauge_colors_clash():
+        issues.append(
+            txt(
+                "The empty color is the same as the fill color. Capture the first cell or the empty cell again.",
+                "빈 칸 색이 채움 색과 같습니다. 첫 칸이나 빈 칸을 다시 캡처하세요.",
+            )
+        )
     if not MIN_GAUGE_CELLS <= int(event.gauge_cells or 0) <= MAX_GAUGE_CELLS:
         issues.append(
             txt(

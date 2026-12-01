@@ -91,6 +91,15 @@ class EventModel:
     def is_gauge(self) -> bool:
         return self.match_mode == "gauge"
 
+    def gauge_colors_clash(self) -> bool:
+        """빈 칸 색이 채움 색과 같으면 빈 칸이 모두 칠해진 칸으로 읽힌다."""
+        empty, fill = self.gauge_empty_value, self.ref_pixel_value
+        return (
+            empty is not None
+            and fill is not None
+            and tuple(empty[:3]) == tuple(fill[:3])
+        )
+
     def is_screenless_input(self) -> bool:
         """화면 좌표 없이 조건 AND만으로 판정하는 이벤트인지.
 
@@ -124,6 +133,7 @@ class EventModel:
         if self.is_gauge() and (
             self.gauge_end_position is None
             or not MIN_GAUGE_CELLS <= int(self.gauge_cells or 0) <= MAX_GAUGE_CELLS
+            or self.gauge_colors_clash()
         ):
             return False
         return self.ref_pixel_value is not None and len(self.ref_pixel_value) >= 3
