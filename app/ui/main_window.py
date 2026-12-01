@@ -230,6 +230,7 @@ class RunWindow(QMainWindow):
         # 연습 화면 프로세스. 앱이 끝나면 stdin이 닫혀 함께 닫힌다.
         self._practice_process: subprocess.Popen[bytes] | None = None
         self._practice_select_tries = 0
+        self._practice_select_from = ""
         self._menubar_tools: QMenu | None = None
         if sys.platform == "darwin":
             # macOS: the same tools live in the system menu bar.
@@ -799,6 +800,8 @@ class RunWindow(QMainWindow):
                 txt("The practice screen is already open.", "연습 화면이 이미 열려 있습니다.")
             )
             return
+        if proc is not None and proc.stdin is not None:
+            proc.stdin.close()  # 닫힌 이전 연습 화면의 파이프
         try:
             self._practice_process = subprocess.Popen(
                 [
@@ -823,13 +826,24 @@ class RunWindow(QMainWindow):
             )
             return
         self._practice_select_tries = 0
+        self._practice_select_from = self.process_combo.currentText()
         QTimer.singleShot(PRACTICE_SELECT_INTERVAL_MS, self._select_practice_target)
 
     def _select_practice_target(self) -> None:
         """연습 화면 창이 대상 목록에 나타나면 고른다. 창이 뜰 때까지 잠시 다시 본다."""
         proc = self._practice_process
-        if proc is None or proc.poll() is not None or self.run.is_running:
+        if proc is None or self.run.is_running:
             return
+        if proc.poll() is not None:
+            self.lbl_run_status.setText(
+                txt(
+                    "The practice screen closed right away. See the log.",
+                    "연습 화면이 바로 닫혔습니다. 로그를 확인하세요.",
+                )
+            )
+            return
+        if self.process_combo.currentText() != self._practice_select_from:
+            return  # 그사이 사용자가 다른 대상을 골랐다
         self.refresh_processes()
         items = [self.process_combo.itemText(i) for i in range(self.process_combo.count())]
         index = process_index_for_pid(items, proc.pid)

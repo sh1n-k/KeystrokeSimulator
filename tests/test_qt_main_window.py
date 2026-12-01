@@ -69,11 +69,12 @@ class TestRunWindow(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.window._closing = True
-        self.window.deleteLater()
-        # 예약된 화면 갱신·삭제를 임시 작업 폴더 안에서 끝낸다. 남겨 두면 다음
-        # 테스트 모듈이 이벤트를 처리할 때 실제 작업 폴더에 profiles/를 만든다.
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        # 예약된 화면 갱신을 창이 살아 있을 때 임시 작업 폴더 안에서 끝내고 창을
+        # 지운다. 남겨 두면 다음 테스트 모듈이 이벤트를 처리할 때 실제 작업 폴더에
+        # profiles/를 만든다.
         QCoreApplication.processEvents()
+        self.window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def test_processes_are_sorted_with_pid(self) -> None:
         items = [
@@ -293,6 +294,35 @@ class TestRunWindow(unittest.TestCase):
         ):
             self.window._select_practice_target()
         self.assertEqual(self.window.process_combo.currentText(), "Python (9001)")
+
+    def test_practice_target_does_not_override_user_choice(self) -> None:
+        proc = MagicMock(pid=9001)
+        proc.poll.return_value = None
+        with (
+            patch.object(main_window_module.subprocess, "Popen", return_value=proc),
+            patch.object(main_window_module.QTimer, "singleShot"),
+        ):
+            self.window.open_practice_screen()
+        before = self.window.process_combo.currentText()
+        other = "Game (4321)" if before != "Game (4321)" else "Editor (77)"
+        self.window.process_combo.setCurrentText(other)  # 사용자가 그사이 다른 대상을 고름
+        with patch(
+            "app.ui.main_window.ProcessCollector.get",
+            return_value=[*PROCS, ("Python", 9001, None)],
+        ):
+            self.window._select_practice_target()
+        self.assertEqual(self.window.process_combo.currentText(), other)
+
+    def test_practice_screen_that_exits_early_is_reported(self) -> None:
+        proc = MagicMock(pid=9001)
+        proc.poll.return_value = 1
+        with (
+            patch.object(main_window_module.subprocess, "Popen", return_value=proc),
+            patch.object(main_window_module.QTimer, "singleShot"),
+        ):
+            self.window.open_practice_screen()
+        self.window._select_practice_target()
+        self.assertIn("closed right away", self.window.lbl_run_status.text())
 
 
     def _write_logs(self) -> tuple[Path, Path]:
