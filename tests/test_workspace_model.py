@@ -1083,7 +1083,7 @@ class TestGauge(ModelCase):
         model = self.make([gauge(gauge_end_position=None)])
         hp = model.profile.event_list[0]
 
-        model.set_gauge_end(hp, capture_result())
+        model.set_gauge_end_point(hp, (53, 63))
 
         self.assertEqual(hp.gauge_end_position, (53, 63))
         self.assertEqual(model.undo_label, "last cell")
@@ -1238,11 +1238,11 @@ class TestGauge(ModelCase):
         model = self.make([gauge()])
         (hp,) = model.profile.event_list
 
-        model.set_gauge_empty(hp, capture_result(color=(200, 0, 0)))
+        model.set_gauge_empty_color(hp, (200, 0, 0))
         self.assertIsNone(hp.gauge_empty_value)
         self.assertIn("empty color can't be the fill color", self.view.statuses[-1])
 
-        model.set_gauge_empty(hp, capture_result(color=(60, 60, 60)))
+        model.set_gauge_empty_color(hp, (60, 60, 60))
         self.assertEqual(hp.gauge_empty_value, (60, 60, 60))
         self.assertEqual(model.undo_label, "empty color")
         model.clear_gauge_empty(hp)

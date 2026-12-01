@@ -355,6 +355,36 @@ class TestEditing(WorkspaceWindowCase):
             color=color,
         )
 
+    def _open_picker(self, button, screen):
+        with (
+            patch("app.ui.workspace_detail.PICKER_HIDE_DELAY_MS", 0),
+            patch(
+                "app.ui.workspace_detail.capture_primary_screen",
+                side_effect=lambda done: done(screen),
+            ),
+        ):
+            button.click()
+            QTest.qWait(20)
+        overlay = self.ws.detail.point_picker
+        self.assertIsNotNone(overlay)
+        self.assertTrue(overlay.isVisible())
+        return overlay
+
+    def test_picker_reports_screen_failure(self) -> None:
+        with patch("app.ui.capture_hud.CaptureHud") as hud:
+            self.ws.btn_add_gauge.click()
+        hud.call_args.kwargs["on_apply"](self._capture())
+        detail = self.ws.detail
+        detail.capture_hud = None
+        with (
+            patch("app.ui.workspace_detail.PICKER_HIDE_DELAY_MS", 0),
+            patch("app.ui.workspace_detail.capture_primary_screen", side_effect=lambda done: done(None)),
+        ):
+            detail.btn_gauge_end.click()
+            QTest.qWait(20)
+        self.assertIn("screen recording", detail.lbl_gauge_pick_error.text())
+        self.assertFalse(detail._picker_pending)
+
     def test_gauge_from_hud_then_last_cell_and_conditions(self) -> None:
         with patch("app.ui.capture_hud.CaptureHud") as hud:
             self.ws.btn_add_gauge.click()
@@ -375,10 +405,19 @@ class TestEditing(WorkspaceWindowCase):
         self.assertEqual(detail.btn_capture.text(), "Capture first cell…")
         self.assertIn("Set the last cell.", detail.lbl_issues.text())
 
-        with patch("app.ui.capture_hud.CaptureHud") as hud:
-            detail.btn_gauge_end.click()
-        hud.call_args.kwargs["on_apply"](self._capture(position=(190, 50)))
+        # 마지막 칸: 멈춘 화면에서 클릭 한 번(측정점 미리보기)
+        screen = Image.new("RGB", (400, 200), (60, 60, 60))
+        for i in range(6):
+            screen.putpixel((100 + i * 10, 50), (200, 0, 0))
+        overlay = self._open_picker(detail.btn_gauge_end, screen)
+        self.assertIn("last cell", overlay.picker.instruction())
+        overlay._cursor = overlay.to_logical((190, 50))
+        states = [s for _p, s in overlay.picker.preview((190, 50))]
+        self.assertEqual(states, ["filled"] * 6 + ["empty"] * 4)
+        overlay.grab()  # 그리기 경로가 예외 없이 돈다
+        QTest.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=overlay.to_logical((190, 50)))
         self.assertEqual(hp.gauge_end_position, (190, 50))
+        self.assertFalse(detail.window().isHidden())  # 작업 공간 창이 돌아온다
         self.assertEqual(detail.lbl_gauge_end.text(), "(100, 50) → (190, 50)")
 
         # 점 위치 확인: 측정 결과를 십자선 미리보기와 값으로 보인다.
@@ -398,10 +437,11 @@ class TestEditing(WorkspaceWindowCase):
         self.assertFalse(detail.lbl_gauge_probe_image.isHidden())
         self.assertIn("HP ?/10", detail.lbl_gauge_probe.text())
         self.assertIn("cell 10", detail.lbl_gauge_probe.text())
-        detail.capture_hud = None  # 앞의 (가짜) HUD가 닫혔다
-        with patch("app.ui.capture_hud.CaptureHud") as hud:
-            detail.btn_gauge_empty.click()
-        hud.call_args.kwargs["on_apply"](self._capture(color=(60, 60, 60)))
+        overlay = self._open_picker(detail.btn_gauge_empty, screen)
+        QTest.keyClick(overlay, Qt.Key.Key_Escape)  # 취소하면 바뀌지 않는다
+        self.assertIsNone(hp.gauge_empty_value)
+        overlay = self._open_picker(detail.btn_gauge_empty, screen)
+        QTest.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=overlay.to_logical((300, 50)))
         self.assertEqual(hp.gauge_empty_value, (60, 60, 60))
         self.assertEqual(detail.lbl_gauge_empty.text(), "60,60,60")
         self.assertTrue(detail.lbl_gauge_probe_image.isHidden())  # 설정이 바뀌면 결과를 숨긴다

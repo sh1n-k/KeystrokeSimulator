@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 from PIL import Image
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QIntValidator, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -56,6 +56,11 @@ from app.domain.key_codes import KeyCodes
 from app.domain.models import EventModel, GaugeCondition, Position
 from app.domain.profile_events import event_has_screen
 from app.domain.validation import MAX_REGION_SIZE, MIN_REGION_SIZE
+from app.presenters.gauge_point_picker import (
+    GaugePointPicker,
+    PickMode,
+    capture_primary_screen,
+)
 from app.presenters.workspace_model import BulkAction, WorkspaceModel
 from app.ui import tokens
 from app.ui import style
@@ -72,6 +77,8 @@ PANEL_WIDTH = 340
 BULK_VALUE_COLUMN = 40
 # 점 위치 확인 미리보기 최대 높이(px). 세로 게이지가 패널을 넘지 않게 한다.
 GAUGE_PROBE_MAX_HEIGHT = 240
+# 작업 공간 창을 숨긴 뒤 화면을 찍기까지 기다리는 시간(ms). 창이 사라지는 애니메이션.
+PICKER_HIDE_DELAY_MS = 300
 
 
 def pil_to_pixmap(image: Image.Image) -> QPixmap:
@@ -108,6 +115,8 @@ def _set_message(label: QLabel, text: str) -> None:
 class EventDetailPanel(QScrollArea):
     # 점 위치 확인 결과(작업 스레드 → 메인 스레드): ((게이지, 측정 당시 설정), 측정 결과)
     gauge_probe_done = Signal(object, object)
+    # 마지막 칸·빈 칸 고르기용 정지 화면(작업 스레드 → 메인 스레드): ((게이지, 모드), 이미지|None)
+    gauge_picker_ready = Signal(object, object)
 
     def __init__(
         self,
@@ -129,6 +138,9 @@ class EventDetailPanel(QScrollArea):
         # 마지막 점 위치 확인: (게이지, 측정 당시 설정). 설정이 바뀌면 결과를 숨긴다.
         self._probe_key: tuple[EventModel, tuple[object, ...]] | None = None
         self._probe_pending: EventModel | None = None
+        self._picker_pending = False
+        self.point_picker: QWidget | None = None
+        self.gauge_picker_ready.connect(self._show_gauge_picker)
         self.gauge_probe_done.connect(self._show_gauge_probe)
 
         self.setWidgetResizable(True)
@@ -390,7 +402,7 @@ class EventDetailPanel(QScrollArea):
         end_row = QHBoxLayout()
         self.lbl_gauge_end = QLabel()
         style.caption(self.lbl_gauge_end)
-        self.btn_gauge_end = QPushButton(txt("Set last cell…", "마지막 칸 지정…"))
+        self.btn_gauge_end = QPushButton(txt("Pick last cell…", "마지막 칸 지정…"))
         self.btn_gauge_end.setAutoDefault(False)
         self.btn_gauge_end.clicked.connect(self.open_gauge_end_capture)
         end_row.addWidget(self.btn_gauge_end)
@@ -418,7 +430,7 @@ class EventDetailPanel(QScrollArea):
         self.lbl_gauge_empty_swatch.setFixedSize(16, 16)
         self.lbl_gauge_empty = QLabel()
         style.caption(self.lbl_gauge_empty)
-        self.btn_gauge_empty = QPushButton(txt("Capture empty cell…", "빈 칸 캡처…"))
+        self.btn_gauge_empty = QPushButton(txt("Pick empty cell…", "빈 칸 지정…"))
         self.btn_gauge_empty.setAutoDefault(False)
         self.btn_gauge_empty.clicked.connect(self.open_gauge_empty_capture)
         self.btn_gauge_empty_clear = QToolButton()
@@ -432,6 +444,8 @@ class EventDetailPanel(QScrollArea):
         empty_row.addWidget(self.btn_gauge_empty_clear)
         form.addRow(txt("Empty color", "빈 칸 색"), empty_row)
         layout.addLayout(form)
+        self.lbl_gauge_pick_error = _error_label()
+        layout.addWidget(self.lbl_gauge_pick_error)
         probe_row = QHBoxLayout()
         self.btn_gauge_probe = QPushButton(txt("Check points", "점 위치 확인"))
         self.btn_gauge_probe.setAutoDefault(False)
@@ -1304,34 +1318,6 @@ class EventDetailPanel(QScrollArea):
             )
         self.lbl_gauge_probe.setText(text)
 
-    def open_gauge_empty_capture(self) -> None:
-        """빈 칸 색 지정: 캡처한 픽셀의 색만 쓴다(위치는 쓰지 않는다)."""
-        event = self.current
-        if event is None or not event.is_gauge():
-            return
-        hud = self.capture_hud
-        if hud is not None and hud.is_open():
-            return
-        from app.ui.capture_hud import CaptureHud
-
-        def on_apply(result: CaptureResult) -> None:
-            self.model.set_gauge_empty(event, result)
-
-        def on_close() -> None:
-            self.capture_hud = None
-
-        self.capture_hud = CaptureHud(
-            self.window(),
-            mode="single",
-            name=event.event_name or "",
-            on_name_change=lambda _name: None,
-            on_apply=on_apply,
-            capture_size=event.capture_size or (100, 100),
-            grab=True,
-            border=not self.running_getter(),
-            on_close=on_close,
-        )
-
     def _on_clear_gauge_empty(self) -> None:
         if self.current is not None:
             self.model.clear_gauge_empty(self.current)
@@ -1580,32 +1566,76 @@ class EventDetailPanel(QScrollArea):
     # ── capture HUD ────────────────────────────────────────────────────
 
     def open_gauge_end_capture(self) -> None:
-        """마지막 칸 지정: 캡처한 픽셀의 화면 좌표만 쓴다(색은 첫 칸 기준)."""
+        """마지막 칸 지정: 멈춘 화면에서 그 칸을 클릭한다(측정점 미리보기)."""
+        self._open_gauge_picker("end")
+
+    def open_gauge_empty_capture(self) -> None:
+        """빈 칸 색 지정: 멈춘 화면에서 빈 칸을 클릭해 그 색을 쓴다."""
+        self._open_gauge_picker("empty")
+
+    def _open_gauge_picker(self, mode: PickMode) -> None:
         event = self.current
-        if event is None or not event.is_gauge():
+        if event is None or not event.is_gauge() or self._picker_pending:
             return
         hud = self.capture_hud
         if hud is not None and hud.is_open():
             return
-        from app.ui.capture_hud import CaptureHud
+        self._picker_pending = True
+        # 작업 공간 창이 게이지를 가리지 않도록 숨긴 뒤 화면을 찍는다.
+        window = self.window()
+        window.hide()
 
-        def on_apply(result: CaptureResult) -> None:
-            self.model.set_gauge_end(event, result)
+        def on_done(image: object) -> None:
+            # 작업 스레드에서 불린다. 시그널로 메인 스레드에 넘긴다.
+            try:
+                self.gauge_picker_ready.emit((event, mode), image)
+            except RuntimeError:
+                pass  # 패널이 먼저 닫혔다
 
-        def on_close() -> None:
-            self.capture_hud = None
-
-        self.capture_hud = CaptureHud(
-            self.window(),
-            mode="single",
-            name=event.event_name or "",
-            on_name_change=lambda _name: None,
-            on_apply=on_apply,
-            capture_size=event.capture_size or (100, 100),
-            grab=True,
-            border=not self.running_getter(),
-            on_close=on_close,
+        QTimer.singleShot(
+            PICKER_HIDE_DELAY_MS, lambda: capture_primary_screen(on_done)
         )
+
+    def _show_gauge_picker(self, key: object, image: object) -> None:
+        event, mode = cast(tuple[EventModel, PickMode], key)
+        window = self.window()
+
+        def restore() -> None:
+            self._picker_pending = False
+            window.show()
+            window.raise_()
+            window.activateWindow()
+
+        if not isinstance(image, Image.Image):
+            restore()
+            _set_message(
+                self.lbl_gauge_pick_error,
+                txt(
+                    "Couldn't read the screen (screen recording permission?).",
+                    "화면을 읽지 못했습니다(화면 기록 권한을 확인하세요).",
+                ),
+            )
+            return
+        _set_message(self.lbl_gauge_pick_error, "")
+        picker = GaugePointPicker(
+            image=image,
+            mode=mode,
+            start=gauge_start_position(event),
+            cells=int(event.gauge_cells),
+            fill=event.ref_pixel_value,
+            empty=event.gauge_empty_value,
+        )
+
+        def on_pick(pos: Position, color: tuple[int, int, int]) -> None:
+            if mode == "end":
+                self.model.set_gauge_end_point(event, pos)
+            else:
+                self.model.set_gauge_empty_color(event, color)
+
+        from app.ui.point_picker import PointPickerOverlay
+
+        self.point_picker = PointPickerOverlay(picker, on_pick=on_pick, on_close=restore)
+        self.point_picker.open()
 
     def open_capture(self) -> None:
         event = self.current

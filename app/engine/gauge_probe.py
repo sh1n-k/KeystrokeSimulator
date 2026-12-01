@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from loguru import logger
 from PIL import Image
@@ -17,6 +18,9 @@ from PIL import Image
 from app.domain.gauge import CellState, classify_cell, gauge_value_from_states
 from app.domain.models import Position
 from app.engine.screen_backend import ScreenBackend, open_screen_backend
+
+if TYPE_CHECKING:
+    from app.engine.processor import ImageFrame
 
 # 측정점 둘레 여백(px). 칸 모양이 보이도록 조금 넓게 찍는다.
 PROBE_PADDING = 12
@@ -61,6 +65,33 @@ def probe_rect(points: Sequence[Position], bounds: Position | None) -> dict[str,
     return {"left": left, "top": top, "width": right - left, "height": bottom - top}
 
 
+def grab_rect(
+    rect: dict[str, int],
+    *,
+    timeout_s: float = 2.0,
+    opener: Callable[[list[dict[str, object]]], ScreenBackend] = open_screen_backend,
+) -> ImageFrame | None:
+    """`rect`(캡처 좌표)를 실행과 같은 화면 백엔드로 한 번 찍는다. 실패하면 None."""
+    group: dict[str, object] = {"rect": rect, "events": []}
+    try:
+        backend = opener([group])
+    except Exception as exc:
+        logger.warning(f"Screen grab could not open the screen: {exc}")
+        return None
+    try:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            frames = backend.grab([group])
+            if frames and frames[0] is not None:
+                return frames[0]
+            time.sleep(0.05)
+    except Exception as exc:
+        logger.warning(f"Screen grab could not read the screen: {exc}")
+    finally:
+        backend.close()
+    return None
+
+
 def run_gauge_probe(
     request: GaugeProbeRequest,
     *,
@@ -70,25 +101,7 @@ def run_gauge_probe(
     rect = probe_rect(request.points, request.screen_bounds)
     if rect is None:
         return GaugeProbe(error="outside")
-    group: dict[str, object] = {"rect": rect, "events": []}
-    try:
-        backend = opener([group])
-    except Exception as exc:
-        logger.warning(f"Gauge probe could not open the screen: {exc}")
-        return GaugeProbe(error="capture")
-    frame = None
-    try:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            frames = backend.grab([group])
-            if frames and frames[0] is not None:
-                frame = frames[0]
-                break
-            time.sleep(0.05)
-    except Exception as exc:
-        logger.warning(f"Gauge probe could not read the screen: {exc}")
-    finally:
-        backend.close()
+    frame = grab_rect(rect, timeout_s=timeout_s, opener=opener)
     if frame is None:
         return GaugeProbe(error="capture")
     origin = (rect["left"], rect["top"])

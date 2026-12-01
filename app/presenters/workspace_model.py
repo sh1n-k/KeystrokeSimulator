@@ -1118,14 +1118,10 @@ class WorkspaceModel:
             None,
         )
 
-    def set_gauge_end(self, event: EventModel, result: CaptureResult) -> None:
-        """마지막 칸 캡처는 다시 입력할 수 없으므로 되돌리기 지점을 남긴다."""
+    def set_gauge_end_point(self, event: EventModel, end: tuple[int, int]) -> None:
+        """마지막 칸(화면 절대 좌표). 다시 입력할 수 없으므로 되돌리기 지점을 남긴다."""
         if not self._owns(event) or not event.is_gauge():
             return
-        end = (
-            result.position[0] + result.pixel[0],
-            result.position[1] + result.pixel[1],
-        )
         if end == event.gauge_end_position:
             return
         self.push_undo(txt("last cell", "마지막 칸"))
@@ -1190,11 +1186,11 @@ class WorkspaceModel:
             if name in e.gauge_conditions
         }
 
-    def set_gauge_empty(self, event: EventModel, result: CaptureResult) -> None:
-        """빈 칸 캡처: 캡처한 픽셀 색만 쓴다. 채움 색과 같으면 받지 않는다."""
+    def set_gauge_empty_color(self, event: EventModel, rgb: Sequence[int]) -> None:
+        """빈 칸 색. 채움 색과 같으면 받지 않는다."""
         if not self._owns(event) or not event.is_gauge():
             return
-        color = tuple(int(c) for c in result.color[:3])
+        color = tuple(int(c) for c in rgb[:3])
         fill = tuple(int(c) for c in (event.ref_pixel_value or ())[:3])
         if color == fill:
             self.view.on_status(
