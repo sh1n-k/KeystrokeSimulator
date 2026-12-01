@@ -572,6 +572,10 @@ class TestWaitUsesMonotonicClock(unittest.IsolatedAsyncioTestCase):
         ):
             await proc._wait_until_async(processor_module.time.monotonic() + 0.01)
             await handler._wait_hold_async(0.01)
+            await proc._press_key_async({"name": "E", "key": "A"})
+
+        proc.sim.press.assert_called_once_with(65)
+        proc.sim.release.assert_called_once_with(65)
 
 
 if __name__ == "__main__":

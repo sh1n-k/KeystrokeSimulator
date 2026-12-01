@@ -715,13 +715,16 @@ class KeystrokeProcessor:
                         self.current_states[evt["name"]] = False
         return active
 
+    def _state_snapshot(self) -> tuple[dict[str, bool], bool]:
+        """판정에 넘길 이전 상태와 runtime toggle 활성 여부(lock 안에서 뜬 복사본)."""
+        with self.state_lock:
+            return dict(self.current_states), bool(self.runtime_toggle_active)
+
     def _resolve_effective_states(
         self, local_match_states: dict[str, bool]
     ) -> dict[str, bool]:
         """현재 상태 스냅숏으로 조건 체인을 해석한다(cycle_decision 참고)."""
-        with self.state_lock:
-            base_states = dict(self.current_states)
-            runtime_toggle_active = bool(self.runtime_toggle_active)
+        base_states, runtime_toggle_active = self._state_snapshot()
         return resolve_effective_states(
             self.event_data_list,
             local_match_states,
@@ -816,9 +819,7 @@ class KeystrokeProcessor:
         self, local_match_states: dict[str, bool]
     ) -> None:
         self._commit_gauge_readings(time.monotonic())
-        with self.state_lock:
-            base_states = dict(self.current_states)
-            runtime_toggle_active = bool(self.runtime_toggle_active)
+        base_states, runtime_toggle_active = self._state_snapshot()
         local_states, final_events = decide_cycle(
             self.event_data_list,
             local_match_states,
