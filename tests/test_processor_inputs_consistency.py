@@ -11,7 +11,7 @@ from PIL import Image
 from app.domain.event_editing import event_issues
 from app.domain.models import EventModel, GaugeCondition
 from app.engine.processor import KeystrokeProcessor
-from app.presenters.run_controller import events_with_processor_inputs
+from app.presenters.run_support import events_with_processor_inputs
 from app.utils.i18n import set_language
 
 

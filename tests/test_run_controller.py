@@ -14,8 +14,8 @@ from app.domain.runtime_toggle import (
     normalize_runtime_toggle_listener_key,
 )
 from app.platform.keys import KeyUtils
-from app.presenters.run_controller import (
-    RunController,
+from app.presenters.run_controller import RunController
+from app.presenters.run_support import (
     RunSelection,
     match_process_index,
     migrate_legacy_run_profiles,
@@ -283,7 +283,7 @@ class TestStartSimulation(unittest.TestCase):
         mock_processor_cls.assert_not_called()
 
     @patch("app.presenters.run_controller.KeystrokeProcessor")
-    @patch("app.presenters.run_controller.PermissionUtils.missing_macos_permissions", return_value=[])
+    @patch("app.presenters.run_readiness.PermissionUtils.missing_macos_permissions", return_value=[])
     @patch("app.presenters.run_controller.load_profile")
     def test_readiness_and_start_both_block_runtime_toggle_member_missing_key(
         self, mock_load_profile, _mock_permissions, mock_processor_cls
@@ -523,9 +523,9 @@ class TestToggleAndStopSimulation(unittest.TestCase):
 
     @patch("app.presenters.run_controller.KeystrokeProcessor")
     @patch("app.presenters.run_controller.load_profile")
-    @patch("app.presenters.run_controller.MacKeyPollListener")
-    @patch("app.presenters.run_controller.MacHotkeyTapListener")
-    @patch("app.presenters.run_controller.mouse_listener")
+    @patch("app.presenters.run_input.MacKeyPollListener")
+    @patch("app.presenters.run_input.MacHotkeyTapListener")
+    @patch("app.presenters.run_input.mouse_listener")
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
     def test_mac_start_listens_for_mouse_runtime_toggle_and_stop_releases_it(
         self, _mock_system, mock_mouse_listener, mock_mac_tap, _mock_poll, mock_load, mock_proc
@@ -600,7 +600,7 @@ class TestReadiness(unittest.TestCase):
         self.assertEqual(snapshot["badge_text"], "Hotkey Conflict")
         self.assertIn("conflicts with event input key", snapshot["detail"])
 
-    @patch("app.presenters.run_controller.PermissionUtils.missing_macos_permissions", return_value=[])
+    @patch("app.presenters.run_readiness.PermissionUtils.missing_macos_permissions", return_value=[])
     @patch("app.presenters.run_controller.load_profile")
     def test_readiness_snapshot_blocks_missing_capture_data(
         self, mock_load_profile, _mock_permissions
@@ -619,7 +619,7 @@ class TestReadiness(unittest.TestCase):
         self.assertEqual(snapshot["badge_text"], "Check Events")
         self.assertIn("captured coordinates", snapshot["title"])
 
-    @patch("app.presenters.run_controller.PermissionUtils.missing_macos_permissions", return_value=[])
+    @patch("app.presenters.run_readiness.PermissionUtils.missing_macos_permissions", return_value=[])
     @patch("app.presenters.run_controller.load_profile")
     def test_readiness_snapshot_blocks_region_without_reference_image(
         self, mock_load_profile, _mock_permissions
@@ -648,7 +648,7 @@ class TestReadiness(unittest.TestCase):
         self.assertEqual(snapshot["badge_text"], "Check Events")
         self.assertIn("reference data", snapshot["title"])
 
-    @patch("app.presenters.run_controller.PermissionUtils.missing_macos_permissions", return_value=[])
+    @patch("app.presenters.run_readiness.PermissionUtils.missing_macos_permissions", return_value=[])
     @patch("app.presenters.run_controller.load_profile")
     def test_readiness_snapshot_allows_screenless_input_with_conditions(
         self, mock_load_profile, _mock_permissions
@@ -679,7 +679,7 @@ class TestReadiness(unittest.TestCase):
         self.assertTrue(snapshot["can_start"])
         self.assertEqual(snapshot["badge_text"], "Ready")
 
-    @patch("app.presenters.run_controller.PermissionUtils.missing_macos_permissions", return_value=["screen"])
+    @patch("app.presenters.run_readiness.PermissionUtils.missing_macos_permissions", return_value=["screen"])
     def test_readiness_snapshot_does_not_modify_profile_file_on_permission_error(
         self, _mock_permissions
     ):
@@ -771,10 +771,10 @@ class TestReadiness(unittest.TestCase):
 
 
 class TestEventHandlerSetup(unittest.TestCase):
-    @patch("app.presenters.run_controller.MacKeyPollListener")
-    @patch("app.presenters.run_controller.MacHotkeyTapListener")
+    @patch("app.presenters.run_input.MacKeyPollListener")
+    @patch("app.presenters.run_input.MacHotkeyTapListener")
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
-    @patch("app.presenters.run_controller.keyboard_listener")
+    @patch("app.presenters.run_input.keyboard_listener")
     def test_setup_event_handlers_uses_mac_tap_without_keyboard_listener(
         self, mock_keyboard_listener, _mock_system, mock_mac_tap, mock_mac_poll
     ):
@@ -797,8 +797,8 @@ class TestEventHandlerSetup(unittest.TestCase):
         mock_mac_poll.assert_not_called()
         mock_keyboard_listener.assert_not_called()
 
-    @patch("app.presenters.run_controller.MacKeyPollListener")
-    @patch("app.presenters.run_controller.MacHotkeyTapListener")
+    @patch("app.presenters.run_input.MacKeyPollListener")
+    @patch("app.presenters.run_input.MacHotkeyTapListener")
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
     def test_setup_event_handlers_falls_back_to_poll_when_tap_inactive(
         self, _mock_system, mock_mac_tap, mock_mac_poll
@@ -817,7 +817,7 @@ class TestEventHandlerSetup(unittest.TestCase):
         tap.stop.assert_called_once()
         mock_mac_poll.assert_called_once()
 
-    @patch("app.presenters.run_controller.mouse_listener")
+    @patch("app.presenters.run_input.mouse_listener")
     @patch("app.presenters.run_controller.platform.system", return_value="Windows")
     def test_setup_event_handlers_starts_runtime_toggle_mouse_listener_for_wheel(
         self, _mock_system, mock_mouse_listener
@@ -831,9 +831,9 @@ class TestEventHandlerSetup(unittest.TestCase):
         self.assertEqual(mock_mouse_listener.call_count, 1)
         mock_mouse_listener.return_value.start.assert_called_once()
 
-    @patch("app.presenters.run_controller.MacKeyPollListener")
-    @patch("app.presenters.run_controller.MacHotkeyTapListener")
-    @patch("app.presenters.run_controller.mouse_listener")
+    @patch("app.presenters.run_input.MacKeyPollListener")
+    @patch("app.presenters.run_input.MacHotkeyTapListener")
+    @patch("app.presenters.run_input.mouse_listener")
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
     def test_setup_event_handlers_keeps_mac_tap_and_runtime_mouse_listener(
         self, _mock_system, mock_mouse_listener, mock_mac_tap, mock_mac_poll
@@ -854,10 +854,10 @@ class TestEventHandlerSetup(unittest.TestCase):
         mock_mouse_listener.assert_called_once()
         mock_mouse_listener.return_value.start.assert_called_once()
 
-    @patch("app.presenters.run_controller.MacKeyPollListener")
-    @patch("app.presenters.run_controller.MacHotkeyTapListener")
+    @patch("app.presenters.run_input.MacKeyPollListener")
+    @patch("app.presenters.run_input.MacHotkeyTapListener")
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
-    @patch("app.presenters.run_controller.keyboard_listener")
+    @patch("app.presenters.run_input.keyboard_listener")
     def test_setup_event_handlers_uses_mac_tap_for_runtime_keyboard_trigger_only(
         self, mock_keyboard_listener, _mock_system, mock_mac_tap, mock_mac_poll
     ):
@@ -897,7 +897,7 @@ class TestSaveState(unittest.TestCase):
 
 
 class TestRuntimeToggleMouseHandlers(unittest.TestCase):
-    @patch("app.presenters.run_controller.time.time", return_value=100.0)
+    @patch("app.presenters.run_input.time.time", return_value=100.0)
     def test_runtime_toggle_mouse_scroll_toggles_wheel_up(self, _mock_time):
         app = _make_app_stub()
         app.is_running = True
@@ -909,7 +909,7 @@ class TestRuntimeToggleMouseHandlers(unittest.TestCase):
         app.toggle_runtime_event_group.assert_called_once()
         self.assertEqual(app.last_runtime_toggle_time, 100.0)
 
-    @patch("app.presenters.run_controller.time.time", return_value=100.0)
+    @patch("app.presenters.run_input.time.time", return_value=100.0)
     def test_runtime_toggle_mouse_click_toggles_button_3(self, _mock_time):
         app = _make_app_stub()
         app.is_running = True
@@ -928,7 +928,7 @@ class TestRuntimeToggleMouseHandlers(unittest.TestCase):
         app.toggle_runtime_event_group.assert_called_once()
         self.assertEqual(app.last_runtime_toggle_time, 100.0)
 
-    @patch("app.presenters.run_controller.time.time", return_value=100.1)
+    @patch("app.presenters.run_input.time.time", return_value=100.1)
     def test_runtime_toggle_mouse_scroll_respects_debounce(self, _mock_time):
         app = _make_app_stub()
         app.is_running = True
@@ -940,7 +940,7 @@ class TestRuntimeToggleMouseHandlers(unittest.TestCase):
 
         app.toggle_runtime_event_group.assert_not_called()
 
-    @patch("app.presenters.run_controller.time.time", return_value=100.2)
+    @patch("app.presenters.run_input.time.time", return_value=100.2)
     def test_runtime_toggle_mouse_scroll_ignores_same_scroll_gesture(self, _mock_time):
         app = _make_app_stub()
         app.is_running = True
@@ -961,7 +961,7 @@ class TestRuntimeToggleKeyHandling(unittest.TestCase):
 
         self.assertEqual(normalize_runtime_toggle_listener_key(key), "Q")
 
-    @patch("app.presenters.run_controller.time.time", return_value=100.0)
+    @patch("app.presenters.run_input.time.time", return_value=100.0)
     def test_on_key_press_matches_runtime_toggle_with_ime_text(self, _mock_time):
         app = _make_app_stub()
         app.is_running = True
@@ -1156,9 +1156,9 @@ class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
         app.settings.toggle_start_stop_mac = mac_hotkey
         return app
 
-    @patch("app.presenters.run_controller.MacHotkeyTapListener")
-    @patch("app.presenters.run_controller.mouse_listener")
-    @patch("app.presenters.run_controller.keyboard_listener")
+    @patch("app.presenters.run_input.MacHotkeyTapListener")
+    @patch("app.presenters.run_input.mouse_listener")
+    @patch("app.presenters.run_input.keyboard_listener")
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
     def test_mac_starts_no_pynput_listener_for_saved_key(
         self, _system, keyboard_listener, mouse_listener, mac_tap
@@ -1170,7 +1170,7 @@ class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
         keyboard_listener.assert_not_called()
         mouse_listener.assert_not_called()
 
-    @patch("app.presenters.run_controller.mouse_listener")
+    @patch("app.presenters.run_input.mouse_listener")
     @patch("app.presenters.run_controller.platform.system", return_value="Windows")
     def test_windows_still_uses_wheel_key(self, _system, mouse_listener):
         RunController.setup_event_handlers(self._app("W_UP", mac_hotkey=False))
@@ -1224,7 +1224,7 @@ class TestGaugeValues(unittest.TestCase):
         return app
 
     def test_readings_text_hides_namespace_unless_ambiguous(self):
-        from app.presenters.run_controller import gauge_readings_text
+        from app.presenters.run_support import gauge_readings_text
 
         self.assertEqual(
             gauge_readings_text([("P/HP", 7, 10), ("P/MP", None, 5)]),

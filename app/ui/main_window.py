@@ -34,9 +34,9 @@ from app.domain.models import UserSettings
 from app.domain.display_text import ellipsize_display, run_set_display
 from app.platform.input_router import InputRouter
 from app.platform.system import PermissionUtils, ProcessCollector
-from app.presenters.run_controller import (
+from app.presenters.run_controller import RunController
+from app.presenters.run_support import (
     Readiness,
-    RunController,
     RunSelection,
     StatusAction,
     match_process_index,

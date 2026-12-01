@@ -25,7 +25,7 @@ class TestSimulatorEventNameValidation(unittest.TestCase):
         )
 
         with patch("app.presenters.run_controller.load_profile", return_value=profile), patch(
-            "app.presenters.run_controller.PermissionUtils.missing_macos_permissions",
+            "app.presenters.run_readiness.PermissionUtils.missing_macos_permissions",
             return_value=[],
         ):
             snapshot = app.readiness()
@@ -47,7 +47,7 @@ class TestSimulatorEventNameValidation(unittest.TestCase):
         )
 
         with patch("app.presenters.run_controller.load_profile", return_value=profile), patch(
-            "app.presenters.run_controller.PermissionUtils.missing_macos_permissions",
+            "app.presenters.run_readiness.PermissionUtils.missing_macos_permissions",
             return_value=[],
         ):
             snapshot = app.readiness()
