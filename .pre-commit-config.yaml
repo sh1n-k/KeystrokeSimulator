@@ -1,3 +1,5 @@
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
 repos:
   - repo: local
     hooks:
@@ -6,3 +8,10 @@ repos:
         entry: uv run -m scripts.verify --static-only
         language: system
         pass_filenames: false
+      # 커밋 제목: "type: [영역] 설명" (영역 생략 가능). Merge/Revert/fixup!/squash!는 허용.
+      - id: commit-message-format
+        name: commit message format
+        entry: '\A(?:(?:feat|fix|refactor|docs|test|chore|perf|build|ci|style)(?:\([^)\n]+\))?!?: \S|Merge |Revert |fixup! |squash! )'
+        language: pygrep
+        args: [--multiline, --negate]
+        stages: [commit-msg]
