@@ -16,6 +16,7 @@ def clone_event(event: EventModel, *, event_name: str | None = None) -> EventMod
             event.held_screenshot.copy() if event.held_screenshot is not None else None
         ),
         conditions=dict(event.conditions),
+        gauge_conditions=dict(event.gauge_conditions),
     )
 
 
@@ -25,11 +26,14 @@ def rename_condition_references(
     for event in events:
         if old_name in event.conditions:
             event.conditions[new_name] = event.conditions.pop(old_name)
+        if old_name in event.gauge_conditions:
+            event.gauge_conditions[new_name] = event.gauge_conditions.pop(old_name)
 
 
 def remove_condition_references(events: list[EventModel], removed_name: str) -> None:
     for event in events:
         event.conditions.pop(removed_name, None)
+        event.gauge_conditions.pop(removed_name, None)
 
 
 def next_available_event_name(base_name: str, used_names: set[str]) -> str:
@@ -71,6 +75,10 @@ def rename_colliding_events(
             event.conditions = {
                 renamed.get(name, name): state
                 for name, state in event.conditions.items()
+            }
+            event.gauge_conditions = {
+                renamed.get(name, name): cond
+                for name, cond in event.gauge_conditions.items()
             }
     return renamed
 
@@ -222,6 +230,7 @@ def referenced_event_names(events: Iterable[EventModel]) -> set[str]:
     names: set[str] = set()
     for event in events:
         names.update(event.conditions)
+        names.update(event.gauge_conditions)
     return names
 
 
@@ -312,6 +321,11 @@ EVENT_DIRTY_FIELD_NAMES: frozenset[str] = frozenset(
         "runtime_toggle_member",
         "wait_action",
         "held_screenshot",
+        "gauge_end_position",
+        "gauge_cells",
+        "gauge_drop_window_ms",
+        "gauge_drop_cells",
+        "gauge_conditions",
     }
 )
 
@@ -344,6 +358,11 @@ def event_fingerprint(evt: EventModel) -> tuple[object, ...]:
         bool(evt.runtime_toggle_member),
         bool(evt.wait_action),
         _image_identity(evt.held_screenshot),
+        evt.gauge_end_position,
+        int(evt.gauge_cells),
+        int(evt.gauge_drop_window_ms),
+        int(evt.gauge_drop_cells),
+        tuple(sorted(dict(evt.gauge_conditions or {}).items())),
     )
 
 
@@ -361,4 +380,11 @@ def profile_fingerprint(
 
 def snapshot_events(events: Iterable[EventModel]) -> list[EventModel]:
     """되돌리기용 얕은 복사. 이미지는 바꾸지 않고 교체만 하므로 공유한다."""
-    return [replace(event, conditions=dict(event.conditions)) for event in events]
+    return [
+        replace(
+            event,
+            conditions=dict(event.conditions),
+            gauge_conditions=dict(event.gauge_conditions),
+        )
+        for event in events
+    ]

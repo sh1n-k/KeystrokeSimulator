@@ -26,6 +26,18 @@ class UserSettings:
     runtime_toggle_sound_enabled: bool = True
 
 
+@dataclass(frozen=True)
+class GaugeCondition:
+    """게이지 칸 수 조건. 비어 있는 항목은 보지 않고, 모든 항목을 AND로 묶는다.
+
+    `drop`: True면 급감 중일 때, False면 급감이 아닐 때만 일치한다.
+    """
+
+    min_cells: int | None = None
+    max_cells: int | None = None
+    drop: bool | None = None
+
+
 @dataclass
 class EventModel:
     event_name: str | None = None
@@ -58,6 +70,18 @@ class EventModel:
     # 대기 동작: 선택되면 키를 누르지 않는다. 그룹에서 아래 동작이 대신 실행되지
     # 않게 막는 용도이며, 켜져 있으면 key_to_enter는 쓰지 않는다.
     wait_action: bool = False
+    # 게이지(match_mode='gauge'): 첫 칸은 latest_position+clicked_position, 채움 색은
+    # ref_pixel_value. 마지막 칸 중심의 화면 절대 좌표와 칸 수로 칸 위치를 균등 분할한다.
+    gauge_end_position: Position | None = None
+    gauge_cells: int = 10
+    # 급감: 최근 window 동안의 최고값 - 현재값 >= cells
+    gauge_drop_window_ms: int = 1000
+    gauge_drop_cells: int = 3
+    # 게이지 조건 목록: { '게이지_이벤트_이름': GaugeCondition }
+    gauge_conditions: dict[str, GaugeCondition] = field(default_factory=lambda: {})
+
+    def is_gauge(self) -> bool:
+        return self.match_mode == "gauge"
 
     def is_screenless_input(self) -> bool:
         """화면 좌표 없이 조건 AND만으로 판정하는 이벤트인지.
@@ -66,7 +90,8 @@ class EventModel:
         이벤트의 조건으로만 쓰인다.
         """
         return (
-            bool(self.conditions)
+            (bool(self.conditions) or bool(self.gauge_conditions))
+            and not self.is_gauge()
             and self.latest_position is None
             and self.clicked_position is None
         )
@@ -88,6 +113,10 @@ class EventModel:
             return False
         if (self.match_mode or "pixel") == "region":
             return self.held_screenshot is not None
+        if self.is_gauge() and (
+            self.gauge_end_position is None or int(self.gauge_cells or 0) < 2
+        ):
+            return False
         return self.ref_pixel_value is not None and len(self.ref_pixel_value) >= 3
 
 

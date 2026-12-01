@@ -3,7 +3,7 @@ import unittest
 
 from PIL import Image
 
-from app.domain.models import EventModel
+from app.domain.models import EventModel, GaugeCondition
 from app.domain.profile_events import clone_event
 
 
@@ -32,6 +32,11 @@ class TestEventCopySync(unittest.TestCase):
         evt.use_event = False
         evt.runtime_toggle_member = True
         evt.wait_action = True
+        evt.gauge_end_position = (300, 200)
+        evt.gauge_cells = 7
+        evt.gauge_drop_window_ms = 800
+        evt.gauge_drop_cells = 2
+        evt.gauge_conditions = {"HP": GaugeCondition(min_cells=1, max_cells=3, drop=True)}
         return evt
 
     def test_field_coverage(self):
@@ -68,6 +73,12 @@ class TestEventCopySync(unittest.TestCase):
         evt.conditions["NewCond"] = False
         # 복사본은 영향 없음
         self.assertNotIn("NewCond", copied.conditions)
+
+    def test_deep_copy_gauge_conditions(self):
+        evt = self._make_full_event()
+        copied = clone_event(evt)
+        evt.gauge_conditions["MP"] = GaugeCondition(max_cells=1)
+        self.assertNotIn("MP", copied.gauge_conditions)
 
     def test_use_event_copied(self):
         """__init__ 후 설정되는 use_event 필드도 복사됨"""

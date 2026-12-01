@@ -3,7 +3,7 @@ import unittest
 
 from PIL import Image
 
-from app.domain.models import EventModel
+from app.domain.models import EventModel, GaugeCondition
 from app.domain.profile_events import EVENT_DIRTY_FIELD_NAMES, event_fingerprint
 
 
@@ -48,6 +48,16 @@ def _mutated_event(field_name: str) -> EventModel:
         evt.runtime_toggle_member = True
     elif field_name == "wait_action":
         evt.wait_action = True
+    elif field_name == "gauge_end_position":
+        evt.gauge_end_position = (50, 60)
+    elif field_name == "gauge_cells":
+        evt.gauge_cells = 5
+    elif field_name == "gauge_drop_window_ms":
+        evt.gauge_drop_window_ms = 500
+    elif field_name == "gauge_drop_cells":
+        evt.gauge_drop_cells = 2
+    elif field_name == "gauge_conditions":
+        evt.gauge_conditions = {"HP": GaugeCondition(max_cells=3)}
     else:
         raise AssertionError(f"No mutation defined for field {field_name!r}")
     return evt

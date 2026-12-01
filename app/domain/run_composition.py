@@ -43,6 +43,11 @@ def namespace_event(
             continue
         rewritten[namespaced_token(profile_name, key)] = bool(expected)
     cloned.conditions = rewritten
+    cloned.gauge_conditions = {
+        namespaced_token(profile_name, key): cond
+        for raw_key, cond in (event.gauge_conditions or {}).items()
+        if (key := normalized_event_name(raw_key))
+    }
     if not keep_runtime_toggle_member:
         # Stale members on toggle-disabled profiles must not join the session toggle.
         cloned.runtime_toggle_member = False

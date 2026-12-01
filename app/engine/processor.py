@@ -7,6 +7,7 @@ import random
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, NotRequired, Protocol, TypedDict, cast
@@ -14,7 +15,14 @@ from typing import Any, NotRequired, Protocol, TypedDict, cast
 from loguru import logger
 from PIL import Image
 
-from app.domain.models import EventModel, ModificationKeys, UserSettings
+from app.domain.gauge import (
+    count_filled_cells,
+    drop_detected,
+    gauge_cell_points,
+    gauge_condition_matches,
+    gauge_start_position,
+)
+from app.domain.models import EventModel, GaugeCondition, ModificationKeys, UserSettings
 from app.engine.screen_backend import (
     BACKEND_RETRY_INTERVAL_S as _BACKEND_RETRY_INTERVAL_S,
 )
@@ -141,6 +149,7 @@ class EventData(TypedDict):
     group: str | None
     priority: int
     conds: dict[str, bool]
+    gconds: NotRequired[dict[str, GaugeCondition]]
     runtime_toggle_member: bool
     region_w: int
     region_h: int
@@ -152,6 +161,16 @@ class EventData(TypedDict):
     check_points: NotRequired[list[CheckPoint]]
     ref_bgr: NotRequired[Pixel]
     capture_rect: NotRequired[Rect]
+    # 게이지: 칸 중심 좌표(center 기준 상대), 채움 색, 칸 수, 급감 기준
+    gauge_points: NotRequired[list[tuple[int, int]]]
+    gauge_bgr: NotRequired[Pixel]
+    gauge_cells: NotRequired[int]
+    gauge_window_s: NotRequired[float]
+    gauge_drop_cells: NotRequired[int]
+
+
+# 실행 창 표시용 게이지 값: (이벤트 이름, 칸 수 또는 None, 전체 칸 수)
+GaugeReading = tuple[str, int | None, int]
 
 
 class CaptureGroup(TypedDict):
@@ -587,8 +606,11 @@ class KeystrokeProcessor:
         term_event: threading.Event,
         *,
         on_target_lost: Callable[[int], None] | None = None,
+        on_gauge_values: Callable[[list[GaugeReading]], None] | None = None,
     ) -> None:
         self.main_app = main_app
+        # 게이지 값이 바뀔 때 이 스레드에서 부른다(받는 쪽이 메인 스레드로 넘긴다).
+        self._on_gauge_values = on_gauge_values
         # 대상 프로세스가 종료됐을 때 이 스레드에서 부른다(받는 쪽이 메인 스레드로 넘긴다).
         self._on_target_lost = on_target_lost
         self._last_alive_check = 0.0
@@ -621,6 +643,7 @@ class KeystrokeProcessor:
         self.runtime_toggle_active = False
         self._roi_warn_logged: set[str] = set()
         self._unsupported_key_warned: set[str] = set()
+        self._init_gauge_state()
 
         self.mod_handler = ModificationKeyHandler(
             self.key_codes,
@@ -752,6 +775,7 @@ class KeystrokeProcessor:
                         "group": e.group_id,
                         "priority": e.priority,
                         "conds": e.conditions,
+                        "gconds": e.gauge_conditions,
                         "runtime_toggle_member": bool(e.runtime_toggle_member),
                         "wait": bool(e.wait_action),
                         "region_w": 1,
@@ -767,6 +791,11 @@ class KeystrokeProcessor:
             latest_position = e.latest_position
             clicked_position = e.clicked_position
             if latest_position is None or clicked_position is None:
+                continue
+
+            if e.is_gauge():
+                if gauge := self._gauge_event_data(e):
+                    events_data.append(gauge)
                 continue
 
             center_x = latest_position[0] + clicked_position[0]
@@ -786,6 +815,7 @@ class KeystrokeProcessor:
                 "group": e.group_id,
                 "priority": e.priority,
                 "conds": e.conditions,
+                "gconds": e.gauge_conditions,
                 "runtime_toggle_member": bool(e.runtime_toggle_member),
                 "wait": bool(e.wait_action),
                 "region_w": 1,
@@ -851,6 +881,127 @@ class KeystrokeProcessor:
             events_data.append(evt_data)
 
         return events_data
+
+    @staticmethod
+    def _gauge_event_data(e: EventModel) -> EventData | None:
+        """게이지는 상태 전용이다. 조건·키는 쓰지 않고 칸 수만 만든다.
+
+        center는 칸 좌표를 감싸는 사각형의 왼쪽 위이고, region_w/h가 그 크기다.
+        """
+        start = gauge_start_position(e)
+        end = e.gauge_end_position
+        if start is None or end is None or e.ref_pixel_value is None:
+            return None
+        cells = int(e.gauge_cells)
+        points = gauge_cell_points(start, end, cells)
+        left = min(x for x, _ in points)
+        top = min(y for _, y in points)
+        ref_rgb = e.ref_pixel_value[:3]
+        return {
+            "name": e.event_name or "Unknown",
+            "mode": "gauge",
+            "invert": False,
+            "key": None,
+            "center_x": left,
+            "center_y": top,
+            "dur": None,
+            "rand": None,
+            "exec": False,
+            "group": None,
+            "priority": e.priority,
+            "conds": {},
+            "gconds": {},
+            "runtime_toggle_member": False,
+            "wait": False,
+            "region_w": max(x for x, _ in points) - left + 1,
+            "region_h": max(y for _, y in points) - top + 1,
+            "rel_x": 0,
+            "rel_y": 0,
+            "gauge_points": [(x - left, y - top) for x, y in points],
+            "gauge_bgr": (int(ref_rgb[2]), int(ref_rgb[1]), int(ref_rgb[0])),
+            "gauge_cells": cells,
+            "gauge_window_s": max(0, int(e.gauge_drop_window_ms)) / 1000.0,
+            "gauge_drop_cells": int(e.gauge_drop_cells),
+        }
+
+    # ------------------------------------------------------------------
+    # 게이지 상태. 값 읽기는 캡처 그룹 평가 중에 모아 두고, 사이클 전체를
+    # 읽었을 때만 반영한다(못 읽은 사이클은 건너뛴다).
+    # ------------------------------------------------------------------
+
+    def _init_gauge_state(self) -> None:
+        self.gauge_values: dict[str, int | None] = {}
+        self.gauge_dropping: dict[str, bool] = {}
+        self._gauge_history: dict[str, deque[tuple[float, int]]] = {}
+        self._gauge_pending: dict[str, int | None] = {}
+        self._gauge_emitted: list[GaugeReading] | None = None
+
+    def _read_gauge(self, img: ImageFrame, evt: EventData) -> int | None:
+        """칠해진 칸 수. 칸 좌표가 캡처 밖이거나 연속이 깨지면 None."""
+        bgr = evt.get("gauge_bgr")
+        points = evt.get("gauge_points")
+        if bgr is None or not points:
+            return None
+        filled: list[bool] = []
+        for dx, dy in points:
+            x, y = evt["rel_x"] + dx, evt["rel_y"] + dy
+            if not (0 <= x < img.width and 0 <= y < img.height):
+                return None
+            filled.append(img.pixel_bgr(x, y) == bgr)
+        return count_filled_cells(filled)
+
+    def _commit_gauge_readings(self, now: float) -> None:
+        pending, self._gauge_pending = self._gauge_pending, {}
+        if not pending:
+            return
+        gauges = {
+            evt["name"]: evt
+            for evt in self.event_data_list
+            if evt.get("mode") == "gauge"
+        }
+        for name, value in pending.items():
+            evt = gauges.get(name)
+            if evt is None:
+                continue
+            self.gauge_values[name] = value
+            if value is None:
+                # 알 수 없는 프레임은 기록에 넣지 않는다.
+                self.gauge_dropping[name] = False
+                continue
+            history = self._gauge_history.setdefault(name, deque())
+            history.append((now, value))
+            window_start = now - evt.get("gauge_window_s", 0.0)
+            while history and history[0][0] < window_start:
+                history.popleft()
+            self.gauge_dropping[name] = drop_detected(
+                (v for _, v in history), value, evt.get("gauge_drop_cells", 0)
+            )
+        self._emit_gauge_values(gauges)
+
+    def _emit_gauge_values(self, gauges: dict[str, EventData]) -> None:
+        if self._on_gauge_values is None:
+            return
+        readings: list[GaugeReading] = [
+            (name, self.gauge_values.get(name), evt.get("gauge_cells", 0))
+            for name, evt in gauges.items()
+        ]
+        if readings == self._gauge_emitted:
+            return
+        self._gauge_emitted = readings
+        try:
+            self._on_gauge_values(readings)
+        except Exception as exc:
+            logger.debug(f"Gauge value callback failed: {exc}")
+
+    def _gauge_conditions_match(self, evt: EventData) -> bool:
+        for gauge_name, condition in (evt.get("gconds") or {}).items():
+            if not gauge_condition_matches(
+                condition,
+                self.gauge_values.get(gauge_name),
+                self.gauge_dropping.get(gauge_name, False),
+            ):
+                return False
+        return True
 
     def _run_loop(self) -> None:
         asyncio.set_event_loop(self.loop)
@@ -1078,6 +1229,7 @@ class KeystrokeProcessor:
 
         conds = evt.get("conds", {})
         cond_sig = tuple(sorted((str(k), bool(v)) for k, v in conds.items()))
+        gauge_sig = tuple(sorted((evt.get("gconds") or {}).items()))
 
         return (
             evt.get("center_x"),
@@ -1090,6 +1242,7 @@ class KeystrokeProcessor:
             evt.get("group"),
             evt.get("priority"),
             cond_sig,
+            gauge_sig,
         )
 
     def _dedupe_events_for_execution(
@@ -1164,6 +1317,9 @@ class KeystrokeProcessor:
                     return False
 
             visiting.discard(name)
+            if not self._gauge_conditions_match(evt):
+                resolved[name] = False
+                return False
             resolved[name] = True
             return True
 
@@ -1227,11 +1383,13 @@ class KeystrokeProcessor:
     def _capture_match_states(self, backend: ScreenBackend) -> dict[str, bool] | None:
         """캡처가 온전한 사이클의 매칭 상태. 한 그룹이라도 못 읽으면 None."""
         local_match_states: dict[str, bool] = {}
+        self._gauge_pending = {}
         frames = backend.grab(self.main_capture_groups)
         for group, img in zip(self.main_capture_groups, frames, strict=True):
             if img is None:
                 # 못 읽은 화면을 '불일치'로 단정하면 부정 조건(conds=False)이
                 # 참이 되어 screenless 이벤트의 키가 잘못 나간다.
+                self._gauge_pending = {}
                 return None
             local_match_states.update(
                 self._evaluate_capture_group(img, group["events"])
@@ -1243,12 +1401,18 @@ class KeystrokeProcessor:
     ) -> dict[str, bool]:
         local_match_states: dict[str, bool] = {}
         for evt in events:
+            if evt.get("mode") == "gauge":
+                value = self._read_gauge(img, evt)
+                self._gauge_pending[evt["name"]] = value
+                local_match_states[evt["name"]] = value is not None
+                continue
             local_match_states[evt["name"]] = self._check_match(img, evt)
         return local_match_states
 
     async def _apply_local_match_states(
         self, local_match_states: dict[str, bool]
     ) -> None:
+        self._commit_gauge_readings(time.monotonic())
         match_states = dict(local_match_states)
         for evt in self.event_data_list:
             if evt.get("screenless"):
@@ -1281,6 +1445,13 @@ class KeystrokeProcessor:
     def _build_capture_rect(self, evt: EventData) -> Rect:
         """이벤트에 대한 캡처 영역 생성"""
         cx, cy = evt["center_x"], evt["center_y"]
+        if evt["mode"] == "gauge":
+            return {
+                "top": cy,
+                "left": cx,
+                "width": evt["region_w"],
+                "height": evt["region_h"],
+            }
         if evt["mode"] == "region":
             w, h = evt["region_w"], evt["region_h"]
             return {"top": cy - h // 2, "left": cx - w // 2, "width": w, "height": h}

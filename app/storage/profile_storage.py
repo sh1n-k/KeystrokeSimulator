@@ -11,7 +11,7 @@ from typing import cast
 from loguru import logger
 from PIL import Image
 
-from app.domain.models import EventModel, ProfileModel
+from app.domain.models import EventModel, GaugeCondition, ProfileModel
 from app.domain.profile_events import next_available_event_name
 from app.domain.validation import normalized_event_name
 from app.domain.runtime_toggle import normalize_runtime_toggle_trigger
@@ -49,6 +49,11 @@ _EVENT_KEYS = frozenset(
         "runtime_toggle_member",
         "wait_action",
         "held_screenshot",
+        "gauge_end_position",
+        "gauge_cells",
+        "gauge_drop_window_ms",
+        "gauge_drop_cells",
+        "gauge_conditions",
     }
 )
 _HELD_SCREENSHOT_KEYS = frozenset({"format", "data_b64"})
@@ -232,6 +237,45 @@ def _to_conditions(v: object) -> dict[str, bool]:
     return conditions
 
 
+def _to_optional_cells(v: object, label: str) -> int | None:
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise ValueError(f"{label} must be a non-negative integer or null")
+    return v
+
+
+def _to_gauge_conditions(v: object) -> dict[str, GaugeCondition]:
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise ValueError("gauge_conditions must be an object")
+    raw_conditions = cast(Mapping[object, object], v)
+    conditions: dict[str, GaugeCondition] = {}
+    for key, value in raw_conditions.items():
+        raw = as_object_dict(value)
+        if raw is None:
+            raise ValueError(f"gauge condition '{key}' must be an object")
+        drop = raw.get("drop")
+        if drop is not None and not isinstance(drop, bool):
+            raise ValueError(f"gauge condition '{key}' drop must be a boolean or null")
+        conditions[str(key)] = GaugeCondition(
+            min_cells=_to_optional_cells(raw.get("min"), f"gauge condition '{key}' min"),
+            max_cells=_to_optional_cells(raw.get("max"), f"gauge condition '{key}' max"),
+            drop=drop,
+        )
+    return conditions
+
+
+def _gauge_conditions_to_dict(
+    conditions: Mapping[str, GaugeCondition],
+) -> dict[str, dict[str, object]]:
+    return {
+        name: {"min": cond.min_cells, "max": cond.max_cells, "drop": cond.drop}
+        for name, cond in conditions.items()
+    }
+
+
 def _normalize_loaded_event_names(profile: ProfileModel) -> bool:
     events = list(profile.event_list or [])
     if not events:
@@ -290,6 +334,11 @@ def event_to_dict(evt: EventModel) -> dict[str, object]:
         "runtime_toggle_member": bool(evt.runtime_toggle_member),
         "wait_action": bool(evt.wait_action),
         "held_screenshot": held_payload,
+        "gauge_end_position": list(evt.gauge_end_position or []) or None,
+        "gauge_cells": int(evt.gauge_cells),
+        "gauge_drop_window_ms": int(evt.gauge_drop_window_ms),
+        "gauge_drop_cells": int(evt.gauge_drop_cells),
+        "gauge_conditions": _gauge_conditions_to_dict(evt.gauge_conditions or {}),
     }
 
 
@@ -332,6 +381,11 @@ def event_from_dict(d: Mapping[str, object]) -> EventModel:
         conditions=_to_conditions(d.get("conditions")),
         runtime_toggle_member=bool(d.get("runtime_toggle_member", False)),
         wait_action=bool(d.get("wait_action", False)),
+        gauge_end_position=_to_xy(d.get("gauge_end_position")),
+        gauge_cells=_to_int(d.get("gauge_cells", 10), default=10),
+        gauge_drop_window_ms=_to_int(d.get("gauge_drop_window_ms", 1000), default=1000),
+        gauge_drop_cells=_to_int(d.get("gauge_drop_cells", 3), default=3),
+        gauge_conditions=_to_gauge_conditions(d.get("gauge_conditions")),
     )
 
 

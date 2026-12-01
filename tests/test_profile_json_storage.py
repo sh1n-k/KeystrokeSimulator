@@ -407,6 +407,62 @@ class TestEventRoundtrip(unittest.TestCase):
         self.assertTrue(restored.wait_action)
         self.assertIsNone(restored.key_to_enter)
 
+    def test_gauge_fields_roundtrip(self):
+        from app.domain.models import GaugeCondition
+
+        gauge = EventModel(
+            event_name="HP",
+            latest_position=(10, 20),
+            clicked_position=(1, 2),
+            ref_pixel_value=(200, 0, 0),
+            match_mode="gauge",
+            execute_action=False,
+            gauge_end_position=(110, 22),
+            gauge_cells=10,
+            gauge_drop_window_ms=700,
+            gauge_drop_cells=4,
+        )
+        action = EventModel(
+            event_name="Potion",
+            key_to_enter="A",
+            gauge_conditions={
+                "HP": GaugeCondition(max_cells=3),
+                "MP": GaugeCondition(min_cells=2, max_cells=5, drop=False),
+            },
+        )
+        payload = {
+            "schema_version": 1,
+            "profile": {"name": "P"},
+            "events": [event_to_dict(gauge), event_to_dict(action)],
+        }
+        self.assertFalse(raw_profile_has_unused_data(payload))
+        restored = json.loads(json.dumps(payload))["events"]
+        g, a = (event_from_dict(d) for d in restored)
+        self.assertTrue(g.is_gauge())
+        self.assertEqual(g.gauge_end_position, (110, 22))
+        self.assertEqual((g.gauge_cells, g.gauge_drop_window_ms, g.gauge_drop_cells), (10, 700, 4))
+        self.assertTrue(g.has_processor_inputs())
+        self.assertEqual(a.gauge_conditions, action.gauge_conditions)
+        self.assertEqual(list(a.gauge_conditions), ["HP", "MP"])
+
+    def test_gauge_fields_default_when_missing(self):
+        restored = event_from_dict({"event_name": "Old", "key_to_enter": "A"})
+        self.assertIsNone(restored.gauge_end_position)
+        self.assertEqual(restored.gauge_cells, 10)
+        self.assertEqual(restored.gauge_conditions, {})
+
+    def test_invalid_gauge_conditions_are_rejected(self):
+        for bad in (
+            [1],
+            {"HP": True},
+            {"HP": {"max": "3"}},
+            {"HP": {"min": -1}},
+            {"HP": {"max": True}},
+            {"HP": {"drop": "yes"}},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                event_from_dict({"event_name": "X", "gauge_conditions": bad})
+
     def test_wait_action_defaults_false_when_missing(self):
         restored = event_from_dict({"event_name": "Old", "key_to_enter": "A"})
         self.assertFalse(restored.wait_action)

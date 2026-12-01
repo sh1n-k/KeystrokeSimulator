@@ -9,7 +9,7 @@ import unittest
 from PIL import Image
 
 from app.domain.event_editing import event_issues
-from app.domain.models import EventModel
+from app.domain.models import EventModel, GaugeCondition
 from app.engine.processor import KeystrokeProcessor
 from app.presenters.run_controller import events_with_processor_inputs
 from app.utils.i18n import set_language
@@ -108,6 +108,36 @@ def _cases() -> dict[str, tuple[EventModel, bool]]:
         "state_without_screen_or_conditions": (
             EventModel(event_name="st0", execute_action=False),
             False,
+        ),
+        "gauge_complete": (
+            EventModel(
+                event_name="g",
+                execute_action=False,
+                match_mode="gauge",
+                ref_pixel_value=(1, 2, 3),
+                gauge_end_position=(120, 30),
+                gauge_cells=10,
+                **screen,
+            ),
+            True,
+        ),
+        "gauge_missing_end": (
+            EventModel(
+                event_name="g0",
+                execute_action=False,
+                match_mode="gauge",
+                ref_pixel_value=(1, 2, 3),
+                **screen,
+            ),
+            False,
+        ),
+        "gauge_condition_only_action": (
+            EventModel(
+                event_name="ga",
+                key_to_enter="A",
+                gauge_conditions={"g": GaugeCondition(max_cells=3)},
+            ),
+            True,
         ),
         "state_complete": (
             EventModel(event_name="st2", execute_action=False, ref_pixel_value=(1, 2, 3), **screen),

@@ -1,6 +1,6 @@
 import unittest
 
-from app.domain.models import EventModel, ProfileModel
+from app.domain.models import EventModel, GaugeCondition, ProfileModel
 from app.domain.run_composition import (
     compose_run_session,
     namespace_event,
@@ -33,6 +33,14 @@ class TestNamespace(unittest.TestCase):
         out = namespace_event("P", evt)
         self.assertTrue(out.is_derived_state())
         self.assertEqual(out.conditions, {"P/X": True})
+
+    def test_namespace_event_rewrites_gauge_condition_keys(self) -> None:
+        cond = GaugeCondition(max_cells=3)
+        evt = EventModel(event_name="Potion", gauge_conditions={"HP": cond})
+        out = namespace_event("P", evt)
+        self.assertEqual(out.gauge_conditions, {"P/HP": cond})
+        self.assertTrue(out.is_screenless_input())
+        self.assertEqual(evt.gauge_conditions, {"HP": cond})
 
     def test_empty_group_stays_none(self) -> None:
         evt = EventModel(event_name="A", group_id="  ", key_to_enter="1")
