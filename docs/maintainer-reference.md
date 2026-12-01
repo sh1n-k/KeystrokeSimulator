@@ -91,7 +91,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 
 ## Processor 불변조건
 
-- 한 loop의 판정은 `cycle_decision.decide_cycle` 하나로 한다. processor는 상태 스냅숏(`current_states`, runtime toggle)을 lock 안에서 떠서 넘기고 결과를 반영만 한다. `resolve_effective_states`(processor에서는 `_resolve_effective_states`)가 조건 체인의 유효 상태를 해석한다. 판정 불변조건은 `tests/test_cycle_decision.py`가 입력→출력으로 고정한다.
+- 한 loop의 판정은 `cycle_decision.decide_cycle` 하나로 한다. processor는 상태 스냅숏(`current_states`, runtime toggle)을 lock 안에서 떠서 넘기고 결과를 반영만 한다. `resolve_effective_states`가 조건 체인의 유효 상태를 해석한다. 판정 불변조건은 `tests/test_cycle_decision.py`(사이클 전체)와 `tests/test_resolve_effective_states.py`(조건 체인)가 순수 함수 입력→출력으로 고정한다.
 - 같은 `group_id`에서 매칭된 동작이 여러 개면 `(priority, name)`이 가장 작은 것이 실행된다. 작업 공간 목록은 그룹 안에서 같은 순서로 보이며, 드래그로 순서를 바꿀 때만 그룹 안에서 0부터 `priority`를 다시 쓴다.
 - `execute_action=False` 이벤트(UI 용어: 상태)는 조건 평가에는 참여하지만 키 입력을 실행하지 않는다. `execute_action=True`는 동작이다(UI 용어). 코드 식별자(`signal`, `rule`)는 그대로 둔다.
 - `wait_action=True` 동작(UI: 키 드롭다운의 "대기")은 그룹 선택에는 참여하지만 키를 누르지 않는다. 그룹에서 선택되면 그 루프에는 아래 동작이 실행되지 않으므로, 상위 동작이 자원을 기다리는 동안 하위 동작이 끼어들지 않게 막는 데 쓴다. 대기와 `key_to_enter`는 둘 중 하나만 저장한다.

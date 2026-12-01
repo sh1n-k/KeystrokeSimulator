@@ -20,7 +20,7 @@ from app.domain.gauge import (
     gauge_value_from_states,
 )
 from app.domain.models import EventModel, GaugeCondition, ModificationKeys, UserSettings
-from app.engine.cycle_decision import decide_cycle, resolve_effective_states
+from app.engine.cycle_decision import decide_cycle
 from app.engine.image_frame import ImageFrame, Pixel
 from app.engine.modification_keys import ModificationKeyHandler, normalize_key_name
 from app.engine.repeated_error_log import RepeatedErrorLog
@@ -719,20 +719,6 @@ class KeystrokeProcessor:
         """판정에 넘길 이전 상태와 runtime toggle 활성 여부(lock 안에서 뜬 복사본)."""
         with self.state_lock:
             return dict(self.current_states), bool(self.runtime_toggle_active)
-
-    def _resolve_effective_states(
-        self, local_match_states: dict[str, bool]
-    ) -> dict[str, bool]:
-        """현재 상태 스냅숏으로 조건 체인을 해석한다(cycle_decision 참고)."""
-        base_states, runtime_toggle_active = self._state_snapshot()
-        return resolve_effective_states(
-            self.event_data_list,
-            local_match_states,
-            base_states,
-            runtime_toggle_active=runtime_toggle_active,
-            gauge_values=self.gauge_values,
-            gauge_dropping=self.gauge_dropping,
-        )
 
     def _join_backend_closers(self) -> None:
         """교체 직후 중지하면 이전 스트림이 정리되기 전에 끝날 수 있다."""
