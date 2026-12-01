@@ -51,6 +51,11 @@ def gauge_cell_points(start: Position, end: Position, cells: int) -> list[Positi
 # 측정점 판정: 채움 색, 빈 칸 색(지정했을 때), 둘 다 아님, 캡처 밖
 CellState = Literal["filled", "empty", "other", "outside"]
 
+# 마지막 칸을 고를 때 칸 하나 간격이 이보다 좁으면(px) 잘못 찍었을 가능성이 크다.
+GAUGE_MIN_CELL_SPACING = 3
+# 마지막 칸 지정 순간의 측정 결과로 본 의심 사유
+GaugePickIssue = Literal["unreadable", "gap", "spacing"]
+
 
 def classify_cell(
     pixel: Sequence[int] | None,
@@ -70,6 +75,27 @@ def classify_cell(
     if empty is None or px == tuple(empty[:3]):
         return "empty"
     return "other"
+
+
+def gauge_pick_issues(
+    states: Sequence[CellState], start: Position, end: Position, cells: int
+) -> list[GaugePickIssue]:
+    """마지막 칸을 고른 순간 측정점이 게이지처럼 보이지 않는 이유들(없으면 빈 목록).
+
+    막지는 않는다: 게이지가 일부 가려진 순간에 지정해야 할 수도 있다.
+    """
+    issues: list[GaugePickIssue] = []
+    if any(state in ("other", "outside") for state in states):
+        issues.append("unreadable")
+    filled = [state == "filled" for state in states]
+    leading = next((i for i, f in enumerate(filled) if not f), len(filled))
+    if any(filled[leading:]):
+        issues.append("gap")
+    if cells >= 2:
+        spacing = math.hypot(end[0] - start[0], end[1] - start[1]) / (cells - 1)
+        if spacing < GAUGE_MIN_CELL_SPACING:
+            issues.append("spacing")
+    return issues
 
 
 def gauge_value_from_states(states: Sequence[CellState]) -> int | None:

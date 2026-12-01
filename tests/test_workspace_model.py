@@ -1087,6 +1087,10 @@ class TestGauge(ModelCase):
 
         self.assertEqual(hp.gauge_end_position, (53, 63))
         self.assertEqual(model.undo_label, "last cell")
+        model.set_gauge_end_point(hp, (54, 63), warning="looks wrong")
+        self.assertEqual(hp.gauge_end_position, (54, 63))  # 경고해도 적용한다
+        self.assertEqual(self.view.statuses[-1], "looks wrong")
+        model.undo()
         self.assertTrue(model.undo())
         self.assertIsNone(model.profile.event_list[0].gauge_end_position)
 

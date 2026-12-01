@@ -1118,8 +1118,11 @@ class WorkspaceModel:
             None,
         )
 
-    def set_gauge_end_point(self, event: EventModel, end: tuple[int, int]) -> None:
-        """마지막 칸(화면 절대 좌표). 다시 입력할 수 없으므로 되돌리기 지점을 남긴다."""
+    def set_gauge_end_point(
+        self, event: EventModel, end: tuple[int, int], *, warning: str = ""
+    ) -> None:
+        """마지막 칸(화면 절대 좌표). 다시 입력할 수 없으므로 되돌리기 지점을 남긴다.
+        `warning`: 고른 순간 게이지처럼 보이지 않았으면 적용한 뒤 상태 줄에 알린다."""
         if not self._owns(event) or not event.is_gauge():
             return
         if end == event.gauge_end_position:
@@ -1127,6 +1130,8 @@ class WorkspaceModel:
         self.push_undo(txt("last cell", "마지막 칸"))
         event.gauge_end_position = end
         self._event_changed()
+        if warning:
+            self.view.on_status(warning)
 
     def set_gauge_cells(self, event: EventModel, cells: int) -> None:
         """칸 수를 바꾸고, 이 게이지를 쓰는 게이지 조건을 같은 비율로 옮긴다.

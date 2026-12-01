@@ -212,6 +212,19 @@ class TestGaugeEmptyColorAndRescale(unittest.TestCase):
         self.assertLessEqual(tall.height, 240)
 
 
+class TestGaugePickIssues(unittest.TestCase):
+    def test_issues(self):
+        from app.domain.gauge import gauge_pick_issues as issues
+
+        ok = ["filled", "filled", "empty"]
+        self.assertEqual(issues(ok, (0, 0), (20, 0), 3), [])
+        self.assertEqual(issues(["filled", "other", "empty"], (0, 0), (20, 0), 3), ["unreadable"])
+        self.assertEqual(issues(["filled", "empty", "filled"], (0, 0), (20, 0), 3), ["gap"])
+        self.assertEqual(issues(["empty", "empty", "empty"], (0, 0), (20, 0), 3), [])
+        self.assertEqual(issues(ok, (0, 0), (4, 0), 3), ["spacing"])
+        self.assertEqual(issues(["outside"] * 3, (0, 0), (0, 3), 3), ["unreadable", "spacing"])
+
+
 class TestGaugeDisplay(unittest.TestCase):
     def setUp(self):
         set_language("en")

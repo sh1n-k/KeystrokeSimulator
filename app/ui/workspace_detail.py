@@ -1644,7 +1644,9 @@ class EventDetailPanel(QScrollArea):
 
         def on_pick(pos: Position, color: tuple[int, int, int]) -> None:
             if mode == "end":
-                self.model.set_gauge_end_point(event, pos)
+                self.model.set_gauge_end_point(
+                    event, pos, warning=picker.pick_warning(pos)
+                )
             else:
                 self.model.set_gauge_empty_color(event, color)
 

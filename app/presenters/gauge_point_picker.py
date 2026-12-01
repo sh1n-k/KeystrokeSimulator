@@ -15,7 +15,12 @@ from typing import Literal
 from PIL import Image
 
 from app.domain.capture_render import render_magnifier
-from app.domain.gauge import CellState, classify_cell, gauge_cell_points
+from app.domain.gauge import (
+    CellState,
+    classify_cell,
+    gauge_cell_points,
+    gauge_pick_issues,
+)
 from app.domain.models import ColorTuple, Position
 from app.engine.gauge_probe import grab_rect
 from app.platform.system import MonitorUtils
@@ -54,15 +59,50 @@ class GaugePointPicker:
             for point in gauge_cell_points(self.start, pos, self.cells)
         ]
 
+    def pick_warning(self, pos: Position) -> str:
+        """마지막 칸을 `pos`로 정하면 게이지처럼 보이지 않는 이유(없으면 빈 문자열)."""
+        if self.mode != "end" or self.start is None:
+            return ""
+        issues = gauge_pick_issues(
+            [state for _point, state in self.preview(pos)], self.start, pos, self.cells
+        )
+        reasons = {
+            "unreadable": txt(
+                "some points are on neither the fill nor the empty color",
+                "일부 측정점이 채움 색도 빈 칸 색도 아닙니다",
+            ),
+            "gap": txt(
+                "filled cells aren't contiguous from the first cell",
+                "첫 칸부터 연속으로 채워져 있지 않습니다",
+            ),
+            "spacing": txt(
+                "cells are too close together",
+                "칸 사이 간격이 너무 좁습니다",
+            ),
+        }
+        if not issues:
+            return ""
+        return txt(
+            "Last cell set, but {why}. Check the points or undo with ⌘Z.",
+            "마지막 칸을 지정했지만 {why}. 측정점을 확인하거나 ⌘Z로 되돌리세요.",
+            why=", ".join(reasons[i] for i in issues),
+        )
+
     def magnifier(self, pos: Position) -> Image.Image:
         return render_magnifier(self.image, pos, pos, pad_color="black")
 
     def instruction(self) -> str:
         if self.mode == "end":
-            return txt(
+            text = txt(
                 "Click the center of the last cell (the end that empties first). Esc cancels.",
                 "마지막 칸(가장 먼저 비는 쪽 끝)의 한가운데를 클릭하세요. Esc로 취소합니다.",
             )
+            if self.empty is None:
+                text += txt(
+                    " Set the empty color first and misplaced points show red.",
+                    " 빈 칸 색을 먼저 지정하면 잘못 놓인 측정점이 빨강으로 보입니다.",
+                )
+            return text
         return txt(
             "Click the center of an empty cell. Esc cancels.",
             "비어 있는 칸의 한가운데를 클릭하세요. Esc로 취소합니다.",
