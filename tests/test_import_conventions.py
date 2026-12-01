@@ -267,6 +267,14 @@ class TestPackageBoundaries(unittest.TestCase):
             + "\n".join(violations),
         )
 
+    def test_matrix_covers_every_app_package(self):
+        packages = {
+            path.name
+            for path in APP_ROOT.iterdir()
+            if path.is_dir() and (path / "__init__.py").exists()
+        }
+        self.assertEqual(packages, set(APP_PACKAGES))
+
     def test_app_packages_import_only_allowed_app_packages(self):
         violations = [
             violation
