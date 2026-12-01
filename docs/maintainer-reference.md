@@ -16,7 +16,8 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/__main__.py` | GUI 진입점(`app.ui.application.main`) |
 | `app/ui/application.py` | `QApplication` 생성, 앱 아이콘(`app/ui/assets/app_icon.svg`) 적용, 로그·예외 훅, 스타일 적용, SIGINT/SIGTERM 종료 |
 | `app/ui/main_window.py` | 실행 창(대상 앱·실행·수정키 콤보, 상태 배지, 시작 버튼, ⚙ 메뉴) |
-| `app/presenters/run_controller.py` | `RunController`: 설정·실행 대상 표시, 실행 구성, runtime toggle 세션, 시작/중지, 대상 재시작 추적, 게이지 값 전달, 상태 저장. 아래 두 mixin을 상속한다 |
+| `app/presenters/run_controller.py` | `RunController`: 설정·실행 대상 표시, 실행 구성, runtime toggle 세션, 시작/중지, 대상 재시작 추적, 게이지 값 전달, 상태 저장. 아래 두 mixin(공통 상태 `RunState` 상속)을 상속한다 |
+| `app/presenters/run_state.py` | `RunState`: `RunController`와 두 mixin이 함께 쓰는 실행 상태 속성 초기화(`__init__`) |
 | `app/presenters/run_support.py` | 실행 창 공용 타입(`Readiness`, `RunSelection`, `RunHost`, `StatusAction`)과 순수 helper: 대상 프로세스 매칭(`match_process_index`), 실행 가능 이벤트, 게이지 값 표시, legacy 실행 프로필 마이그레이션 |
 | `app/presenters/run_readiness.py` | `RunReadinessMixin`: 준비 상태(`readiness`), 시작/중지 키(`_start_stop_key`), 단축키 안내 문구 |
 | `app/presenters/run_input.py` | `RunInputMixin`: OS listener 연결·해제, 시작/중지·단축키 묶음 trigger 판정, macOS hotkey tap·폴링 폴백, 마우스 휠·버튼 |

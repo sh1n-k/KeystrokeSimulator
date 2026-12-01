@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, cast
 
 from loguru import logger
 
-from app.domain.models import UserSettings
 from app.domain.runtime_toggle import (
     MOUSE_BUTTON_3_TRIGGER,
     MOUSE_BUTTON_4_TRIGGER,
@@ -32,11 +31,12 @@ from app.platform.global_input import (
     keyboard_listener,
     mouse_listener,
 )
-from app.platform.input_router import InputListener, InputRouter
+from app.platform.input_router import InputListener
 from app.platform.mac_hotkey_tap import MacHotkeyTapListener
 from app.platform.mac_key_poll import MacKeyPollListener
 from app.platform.system import ProcessUtils
-from app.presenters.run_support import RunHost, selected_process_pid
+from app.presenters.run_state import RunState
+from app.presenters.run_support import selected_process_pid
 
 # macOS Option+Shift: prefer CGEventTap (consume + CFRunLoop); poll is fallback.
 MAC_POLL_INTERVAL_MS = 10
@@ -45,28 +45,8 @@ MAC_ALT_SHIFT_DEBOUNCE_SECONDS = 0.2
 MAC_ALT_SHIFT_HOLD_SECONDS = 0.015
 
 
-class RunInputMixin:
+class RunInputMixin(RunState):
     if TYPE_CHECKING:
-        host: RunHost
-        router: InputRouter
-        settings: UserSettings
-        is_running: bool
-        _run_pid: int | None
-        start_stop_mouse_listener: InputListener | None
-        runtime_toggle_mouse_listener: InputListener | None
-        keyboard_listener: InputListener | None
-        alt_pressed: bool
-        shift_pressed: bool
-        last_alt_shift_toggle_time: float
-        ctrl_check_active: bool
-        _mac_hotkey_tap_listener: MacHotkeyTapListener | None
-        _mac_key_poll_listener: MacKeyPollListener | None
-        latest_scroll_time: float | None
-        runtime_toggle_enabled: bool
-        runtime_toggle_key: str | None
-        last_runtime_toggle_time: float
-        latest_runtime_scroll_time: float | None
-
         def toggle_start_stop(self) -> None: ...
         def toggle_runtime_event_group(self) -> bool: ...
         def _start_stop_key(self) -> str: ...

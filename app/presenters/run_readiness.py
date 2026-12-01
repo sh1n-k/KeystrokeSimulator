@@ -10,13 +10,12 @@ import platform
 import sys
 from typing import TYPE_CHECKING
 
-from app.domain.models import UserSettings
 from app.domain.run_composition import ComposedRunSession
 from app.domain.runtime_toggle import display_runtime_toggle_trigger
 from app.platform.system import PermissionUtils
+from app.presenters.run_state import RunState
 from app.presenters.run_support import (
     Readiness,
-    RunHost,
     events_with_processor_inputs,
     runnable_events,
 )
@@ -25,15 +24,8 @@ from app.storage.run_sets_storage import is_current_run_set
 from app.utils.i18n import txt
 
 
-class RunReadinessMixin:
+class RunReadinessMixin(RunState):
     if TYPE_CHECKING:
-        host: RunHost
-        settings: UserSettings
-        is_running: bool
-        runtime_toggle_enabled: bool
-        runtime_toggle_key: str | None
-        runtime_toggle_active: bool
-
         def run_profile_names(self) -> list[str]: ...
         def run_target_label(self, profile_names: list[str] | None = None) -> str: ...
         def compose_selected_run(
