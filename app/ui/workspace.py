@@ -500,6 +500,7 @@ class WorkspaceWindow(QMainWindow):
 
     def save_before_run(self) -> None:
         """시작 직전: 방금 고친 내용이 디스크에 있어야 그 내용으로 돈다."""
+        self.detail.close_point_picker()
         if not self._closed:
             self.commit_pending_edits()
             self.model.save_pending_now()
@@ -791,6 +792,7 @@ class WorkspaceWindow(QMainWindow):
             event.ignore()
             return
         self._closed = True
+        self.detail.close_point_picker()
         self.toggle_box.stop_capture()
         for hud in (self.detail.capture_hud, self.new_signal_hud):
             if hud is not None and hud.is_open():

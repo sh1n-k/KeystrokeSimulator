@@ -384,6 +384,35 @@ class TestEditing(WorkspaceWindowCase):
             QTest.qWait(20)
         self.assertIn("screen recording", detail.lbl_gauge_pick_error.text())
         self.assertFalse(detail._picker_pending)
+        self.assertFalse(self.ws.isHidden())
+
+        # 오버레이를 만들다 실패해도 창이 돌아온다
+        screen = Image.new("RGB", (400, 200))
+        with (
+            patch("app.ui.point_picker.PointPickerOverlay.open", side_effect=RuntimeError("x")),
+            patch("app.ui.workspace_detail.PICKER_HIDE_DELAY_MS", 0),
+            patch("app.ui.workspace_detail.capture_primary_screen", side_effect=lambda done: done(screen)),
+        ):
+            detail.btn_gauge_end.click()
+            QTest.qWait(20)
+        self.assertFalse(self.ws.isHidden())
+        self.assertFalse(detail._picker_pending)
+
+        # 실행 중에는 열지 않고, 실행을 시작하면 떠 있던 선택 창을 닫는다
+        overlay = self._open_picker(detail.btn_gauge_end, screen)
+        self.ws.save_before_run()
+        self.assertFalse(overlay.isVisible())
+        self.assertFalse(self.ws.isHidden())
+        self.host.run.is_running = True
+        detail.btn_gauge_end.click()
+        self.assertFalse(detail._picker_pending)
+        self.host.run.is_running = False
+
+        # 오른쪽 클릭은 취소
+        overlay = self._open_picker(detail.btn_gauge_end, screen)
+        QTest.mouseClick(overlay, Qt.MouseButton.RightButton, pos=overlay.to_logical((150, 50)))
+        self.assertFalse(overlay.isVisible())
+        self.assertIsNone(detail.current.gauge_end_position)
 
     def test_gauge_from_hud_then_last_cell_and_conditions(self) -> None:
         with patch("app.ui.capture_hud.CaptureHud") as hud:

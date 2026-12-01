@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 from PIL import Image
+from loguru import logger
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QIntValidator, QPixmap
 from PySide6.QtWidgets import (
@@ -1575,15 +1576,19 @@ class EventDetailPanel(QScrollArea):
 
     def _open_gauge_picker(self, mode: PickMode) -> None:
         event = self.current
-        if event is None or not event.is_gauge() or self._picker_pending:
+        if (
+            event is None
+            or not event.is_gauge()
+            or self._picker_pending
+            or self.running_getter()  # 실행 루프와 화면 스트림을 동시에 열지 않는다
+        ):
             return
         hud = self.capture_hud
         if hud is not None and hud.is_open():
             return
         self._picker_pending = True
         # 작업 공간 창이 게이지를 가리지 않도록 숨긴 뒤 화면을 찍는다.
-        window = self.window()
-        window.hide()
+        self.window().hide()
 
         def on_done(image: object) -> None:
             # 작업 스레드에서 불린다. 시그널로 메인 스레드에 넘긴다.
@@ -1592,22 +1597,38 @@ class EventDetailPanel(QScrollArea):
             except RuntimeError:
                 pass  # 패널이 먼저 닫혔다
 
-        QTimer.singleShot(
-            PICKER_HIDE_DELAY_MS, lambda: capture_primary_screen(on_done)
-        )
+        def start() -> None:
+            try:
+                capture_primary_screen(on_done)
+            except Exception as exc:
+                logger.warning(f"Point picker capture failed to start: {exc}")
+                self._show_gauge_picker((event, mode), None)
+
+        QTimer.singleShot(PICKER_HIDE_DELAY_MS, start)
+
+    def _restore_after_picker(self) -> None:
+        self._picker_pending = False
+        self.point_picker = None
+        window = self.window()
+        is_open = getattr(window, "is_open", None)
+        if callable(is_open) and not is_open():
+            return  # 고르는 사이 작업 공간이 닫혔다
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def close_point_picker(self) -> None:
+        """실행 시작·작업 공간 닫기: 정지 화면이 실행 루프 화면을 가리지 않게 닫는다."""
+        overlay = self.point_picker
+        if overlay is not None:
+            overlay.close()
 
     def _show_gauge_picker(self, key: object, image: object) -> None:
         event, mode = cast(tuple[EventModel, PickMode], key)
-        window = self.window()
-
-        def restore() -> None:
-            self._picker_pending = False
-            window.show()
-            window.raise_()
-            window.activateWindow()
-
+        if not self._picker_pending:
+            return
         if not isinstance(image, Image.Image):
-            restore()
+            self._restore_after_picker()
             _set_message(
                 self.lbl_gauge_pick_error,
                 txt(
@@ -1616,15 +1637,10 @@ class EventDetailPanel(QScrollArea):
                 ),
             )
             return
+        if self.running_getter():
+            self._restore_after_picker()
+            return
         _set_message(self.lbl_gauge_pick_error, "")
-        picker = GaugePointPicker(
-            image=image,
-            mode=mode,
-            start=gauge_start_position(event),
-            cells=int(event.gauge_cells),
-            fill=event.ref_pixel_value,
-            empty=event.gauge_empty_value,
-        )
 
         def on_pick(pos: Position, color: tuple[int, int, int]) -> None:
             if mode == "end":
@@ -1634,8 +1650,23 @@ class EventDetailPanel(QScrollArea):
 
         from app.ui.point_picker import PointPickerOverlay
 
-        self.point_picker = PointPickerOverlay(picker, on_pick=on_pick, on_close=restore)
-        self.point_picker.open()
+        try:
+            picker = GaugePointPicker(
+                image=image,
+                mode=mode,
+                start=gauge_start_position(event),
+                cells=int(event.gauge_cells),
+                fill=event.ref_pixel_value,
+                empty=event.gauge_empty_value,
+            )
+            overlay = PointPickerOverlay(
+                picker, on_pick=on_pick, on_close=self._restore_after_picker
+            )
+            self.point_picker = overlay
+            overlay.open()
+        except Exception as exc:
+            logger.warning(f"Point picker could not open: {exc}")
+            self._restore_after_picker()
 
     def open_capture(self) -> None:
         event = self.current
