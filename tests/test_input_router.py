@@ -176,6 +176,26 @@ class TestInputRouter(unittest.TestCase):
 
         self.assertEqual(ran_on, [threading.get_ident()])
 
+    def test_remove_stops_only_that_listener_and_keeps_dispatching(self) -> None:
+        dispatcher, router = self._router()
+        router.start()
+        keep, drop = FakeListener(), FakeListener()
+        router.add(keep)
+        router.add(drop)
+
+        router.remove(drop)
+
+        self.assertTrue(drop.stopped)
+        self.assertFalse(keep.stopped)
+        calls: list[str] = []
+        router.post(lambda: calls.append("handled"))
+        dispatcher.run_pending()
+        self.assertEqual(calls, ["handled"])
+        drop.stopped = False
+        router.stop()
+        self.assertTrue(keep.stopped)
+        self.assertFalse(drop.stopped)  # 이미 뺀 리스너는 다시 멈추지 않는다
+
     def test_add_starts_listener_unless_already_started(self) -> None:
         _dispatcher, router = self._router()
         fresh = FakeListener()
