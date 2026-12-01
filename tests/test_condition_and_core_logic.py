@@ -1,33 +1,32 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
+from app.engine.cycle_decision import select_by_group_priority
 from app.engine.modification_keys import normalize_key_name
 from tests.helpers import evaluate_processor_events, make_processor_stub
 
 
 class TestConditionFiltering(unittest.TestCase):
     def test_select_by_group_priority_and_non_group(self):
-        proc = make_processor_stub()
         events = [
             {"name": "G1_LOW", "group": "G1", "priority": 10},
             {"name": "G1_HIGH", "group": "G1", "priority": 0},
             {"name": "NO_GROUP", "group": None, "priority": 3},
         ]
 
-        selected = proc._select_by_group_priority(events)
+        selected = select_by_group_priority(events)
         selected_names = {evt["name"] for evt in selected}
 
         self.assertEqual(selected_names, {"G1_HIGH", "NO_GROUP"})
 
     def test_select_by_group_priority_uses_name_as_tie_breaker(self):
-        proc = make_processor_stub()
         events = [
             {"name": "Zeta", "group": "G1", "priority": 0},
             {"name": "Alpha", "group": "G1", "priority": 0},
             {"name": "Solo", "group": None, "priority": 5},
         ]
 
-        selected = proc._select_by_group_priority(events)
+        selected = select_by_group_priority(events)
         selected_names = {evt["name"] for evt in selected}
 
         self.assertEqual(selected_names, {"Alpha", "Solo"})

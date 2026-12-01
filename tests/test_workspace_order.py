@@ -23,7 +23,7 @@ from app.domain.validation import (
     region_limits,
     timing_is_valid,
 )
-from tests.helpers import make_processor_stub
+from app.engine.cycle_decision import select_by_group_priority
 
 
 def rule(name, group=None, priority=0, **kwargs):
@@ -35,7 +35,6 @@ def signal(name, **kwargs):
 
 
 def processor_pick(events):
-    proc = make_processor_stub()
     data = [
         {
             "name": e.event_name,
@@ -47,7 +46,7 @@ def processor_pick(events):
     ]
     return {
         evt["group"]: evt["name"]
-        for evt in proc._select_by_group_priority(data)
+        for evt in select_by_group_priority(data)
         if evt["group"]
     }
 

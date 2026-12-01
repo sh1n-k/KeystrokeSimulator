@@ -132,7 +132,7 @@ def event_group(event: EventModel) -> str:
 
 
 def display_order_key(event: EventModel) -> tuple[int, str]:
-    """processor `_select_by_group_priority`와 같은 (priority, name) 순서."""
+    """processor(`app/engine/cycle_decision.select_by_group_priority`)와 같은 (priority, name) 순서."""
     return (int(event.priority or 0), (event.event_name or "").strip())
 
 

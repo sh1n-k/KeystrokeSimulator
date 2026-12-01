@@ -16,12 +16,12 @@ from app.domain.gauge import (
     classify_cell,
     drop_detected,
     gauge_cell_points,
-    gauge_condition_matches,
     gauge_start_position,
     gauge_value_from_states,
 )
 from app.domain.models import EventModel, GaugeCondition, ModificationKeys, UserSettings
-from app.engine.image_frame import ImageFrame, Pixel, pixel_from_object
+from app.engine.cycle_decision import decide_cycle, resolve_effective_states
+from app.engine.image_frame import ImageFrame, Pixel
 from app.engine.modification_keys import ModificationKeyHandler, normalize_key_name
 from app.engine.repeated_error_log import RepeatedErrorLog
 from app.engine.screen_backend import (
@@ -513,16 +513,6 @@ class KeystrokeProcessor:
         except Exception as exc:
             logger.debug(f"Gauge value callback failed: {exc}")
 
-    def _gauge_conditions_match(self, evt: EventData) -> bool:
-        for gauge_name, condition in (evt.get("gconds") or {}).items():
-            if not gauge_condition_matches(
-                condition,
-                self.gauge_values.get(gauge_name),
-                self.gauge_dropping.get(gauge_name, False),
-            ):
-                return False
-        return True
-
     def _run_loop(self) -> None:
         asyncio.set_event_loop(self.loop)
         try:
@@ -715,83 +705,6 @@ class KeystrokeProcessor:
             self._assign_group_relative_coords(group)
         return groups
 
-    def _select_by_group_priority(self, events: list[EventData]) -> list[EventData]:
-        """그룹별 우선순위로 이벤트 선택"""
-        groups: dict[str, list[EventData]] = {}
-        no_group: list[EventData] = []
-
-        for evt in events:
-            if evt["group"]:
-                groups.setdefault(evt["group"], []).append(evt)
-            else:
-                no_group.append(evt)
-
-        # 각 그룹에서 최고 우선순위 이벤트만 선택
-        final_events = [
-            min(
-                grp_evts,
-                key=lambda e: (e["priority"], str(e.get("name") or "").strip()),
-            )
-            for grp_evts in groups.values()
-        ]
-        final_events.extend(no_group)
-
-        return final_events
-
-    @staticmethod
-    def _event_execution_signature(evt: EventData) -> tuple[object, ...]:
-        """실행 직전 dedupe에 사용할 서명(동일 입력만 병합)."""
-        mode = evt.get("mode")
-        if mode == "region":
-            checkpoints = tuple(
-                (
-                    tuple(pt.get("pos", (None, None))),
-                    pixel_from_object(pt.get("color")),
-                )
-                for pt in evt.get("check_points", [])
-            )
-            match_sig: tuple[object, ...] = (
-                "region",
-                evt.get("region_w"),
-                evt.get("region_h"),
-                checkpoints,
-            )
-        else:
-            ref = evt.get("ref_bgr")
-            ref_bgr = pixel_from_object(ref) if ref is not None else None
-            match_sig = ("pixel", ref_bgr)
-
-        conds = evt.get("conds", {})
-        cond_sig = tuple(sorted((str(k), bool(v)) for k, v in conds.items()))
-        gauge_sig = tuple(sorted((evt.get("gconds") or {}).items()))
-
-        return (
-            evt.get("center_x"),
-            evt.get("center_y"),
-            match_sig,
-            evt.get("invert", False),
-            evt.get("key"),
-            evt.get("dur"),
-            evt.get("rand"),
-            evt.get("group"),
-            evt.get("priority"),
-            cond_sig,
-            gauge_sig,
-        )
-
-    def _dedupe_events_for_execution(
-        self, events: list[EventData]
-    ) -> list[EventData]:
-        seen: set[tuple[object, ...]] = set()
-        deduped: list[EventData] = []
-        for evt in events:
-            signature = self._event_execution_signature(evt)
-            if signature in seen:
-                continue
-            seen.add(signature)
-            deduped.append(evt)
-        return deduped
-
     def set_runtime_toggle_active(self, active: bool) -> bool:
         active = bool(active)
         with self.state_lock:
@@ -805,69 +718,18 @@ class KeystrokeProcessor:
     def _resolve_effective_states(
         self, local_match_states: dict[str, bool]
     ) -> dict[str, bool]:
-        """
-        조건 체인을 포함한 '실제 활성 상태' 계산.
-        - raw match가 False면 비활성
-        - raw match가 True여도 조건 불일치면 비활성
-        - 같은 루프 내 이벤트 조건은 재귀적으로 해석(엄격 체인)
-        """
-        events_by_name = {evt["name"]: evt for evt in self.event_data_list}
+        """현재 상태 스냅숏으로 조건 체인을 해석한다(cycle_decision 참고)."""
         with self.state_lock:
             base_states = dict(self.current_states)
             runtime_toggle_active = bool(self.runtime_toggle_active)
-
-        resolved: dict[str, bool] = {}
-        visiting: set[str] = set()
-
-        def resolve(name: str) -> bool:
-            if name in resolved:
-                return resolved[name]
-            if name in visiting:
-                # 편집기에서 순환을 막지만, 방어적으로 False 처리
-                return False
-
-            evt = events_by_name.get(name)
-            if not evt:
-                return base_states.get(name, False)
-
-            if evt.get("runtime_toggle_member") and not runtime_toggle_active:
-                resolved[name] = False
-                return False
-
-            if not local_match_states.get(name, False):
-                resolved[name] = False
-                return False
-
-            visiting.add(name)
-            for cond_name, expected in evt["conds"].items():
-                cond_evt = events_by_name.get(cond_name)
-                if cond_evt is not None and cond_evt.get("mode") == "gauge":
-                    # 게이지는 게이지 조건으로만 판정한다. bool 조건으로 걸리면
-                    # '읽힘 여부'가 되어 !게이지가 못 읽을 때 참이 되므로 거짓으로 둔다.
-                    visiting.discard(name)
-                    resolved[name] = False
-                    return False
-                if cond_name in events_by_name:
-                    cond_value = resolve(cond_name)
-                else:
-                    cond_value = base_states.get(cond_name, False)
-
-                if cond_value != expected:
-                    visiting.discard(name)
-                    resolved[name] = False
-                    return False
-
-            visiting.discard(name)
-            if not self._gauge_conditions_match(evt):
-                resolved[name] = False
-                return False
-            resolved[name] = True
-            return True
-
-        for evt_name in events_by_name:
-            resolve(evt_name)
-
-        return resolved
+        return resolve_effective_states(
+            self.event_data_list,
+            local_match_states,
+            base_states,
+            runtime_toggle_active=runtime_toggle_active,
+            gauge_values=self.gauge_values,
+            gauge_dropping=self.gauge_dropping,
+        )
 
     def _join_backend_closers(self) -> None:
         """교체 직후 중지하면 이전 스트림이 정리되기 전에 끝날 수 있다."""
@@ -954,26 +816,22 @@ class KeystrokeProcessor:
         self, local_match_states: dict[str, bool]
     ) -> None:
         self._commit_gauge_readings(time.monotonic())
-        match_states = dict(local_match_states)
-        for evt in self.event_data_list:
-            if evt.get("screenless"):
-                match_states[evt["name"]] = True
-        local_states = self._resolve_effective_states(match_states)
+        with self.state_lock:
+            base_states = dict(self.current_states)
+            runtime_toggle_active = bool(self.runtime_toggle_active)
+        local_states, final_events = decide_cycle(
+            self.event_data_list,
+            local_match_states,
+            base_states,
+            runtime_toggle_active=runtime_toggle_active,
+            gauge_values=self.gauge_values,
+            gauge_dropping=self.gauge_dropping,
+        )
 
         with self.state_lock:
             self.current_states.update(local_states)
 
-        # 3. 활성 이벤트 선별
-        active_candidates = [
-            evt for evt in self.event_data_list if local_states.get(evt["name"], False)
-        ]
-
-        # 4. 키 입력 실행 후보에만 그룹 우선순위를 적용
-        executable_candidates = [evt for evt in active_candidates if evt["exec"]]
-        final_events = self._select_by_group_priority(executable_candidates)
-        final_events = self._dedupe_events_for_execution(final_events)
-
-        # 5. 키 입력 실행
+        # 키 입력 실행
         tasks = [
             self._press_key_async(evt, local_states)
             for evt in final_events
