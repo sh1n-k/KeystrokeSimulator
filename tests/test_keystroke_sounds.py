@@ -32,8 +32,10 @@ class TestKeystrokeSounds(unittest.TestCase):
     def test_sound_player_init_failure_handled(self, mock_decode, mock_device):
         mock_decode.side_effect = Exception("decode failed")
 
-        player = SoundPlayer()
+        with patch("app.utils.sounds.logger") as mock_logger:
+            player = SoundPlayer()
 
+        mock_logger.warning.assert_any_call("Sound load error: decode failed")
         self.assertIsNone(player.start_sound)
         self.assertIsNone(player.stop_sound)
         self.assertIsNone(player.runtime_toggle_on_sound)

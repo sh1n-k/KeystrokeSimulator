@@ -82,7 +82,7 @@ class SoundPlayer:
             atexit.register(self.close)
         except Exception as e:
             self._disable()
-            print(f"Sound init error: {e}")
+            logger.warning(f"Sound init error: {e}")
 
     def set_notification_pack(self, pack_id: str | None) -> str:
         """Bind start/stop handles to a known pack; returns the applied pack id."""
@@ -127,7 +127,7 @@ class SoundPlayer:
             )
             return _SoundHandle(self, cast(SampleArray, decoded.samples))
         except Exception as e:
-            print(f"Sound load error: {e}")
+            logger.warning(f"Sound load error: {e}")
             return None
 
     def _release_device(self, device: Any | None) -> None:
@@ -221,7 +221,7 @@ class SoundPlayer:
                     self._stream = None
                     self._starting = False
                 self._release_device(device)
-                print(f"Sound device start error: {exc}")
+                logger.warning(f"Sound device start error: {exc}")
 
     def _arm_idle_stop(self, generation: int) -> None:
         """Stop the device from a non-callback thread after the mix queue goes idle."""
