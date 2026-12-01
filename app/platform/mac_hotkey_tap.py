@@ -339,6 +339,12 @@ class MacHotkeyTapListener:
         }
         if keycode not in names:
             return False
+        if not down & chord:
+            # 조합 수정키를 모두 떼면 가로챔을 끝낸다. 좌우 같은 수정키를 섞어 누르거나
+            # 뗌을 놓쳐도 가로챔이 남지 않게 한다.
+            swallowed = keycode in self._swallowed_chord_keys
+            self._swallowed_chord_keys.clear()
+            return swallowed
         if names[keycode] in down:
             # 발동한 누름과 조합이 이어지는 동안의 누름만 가로챈다.
             if fired or self._swallowed_chord_keys:

@@ -140,6 +140,25 @@ class TestMacHotkeyTap(unittest.TestCase):
         self.assertIsNone(self._send(flags, keycode=56))
         self.assertEqual(self._fired(), (1, 0))
 
+    def test_chord_swallow_ends_when_all_chord_modifiers_are_up(self) -> None:
+        """좌우 Shift를 섞어 눌러도 다 떼면 다른 앱의 수정키를 가로채지 않는다."""
+        flags = self.quartz.kCGEventFlagsChanged
+        self.mods = frozenset({"ALT"})
+        self._send(flags, keycode=58)
+        self.mods = frozenset({"ALT", "SHIFT"})
+        self.assertIsNone(self._send(flags, keycode=56))  # 왼쪽 Shift: 발동
+        self.assertIsNone(self._send(flags, keycode=60))  # 오른쪽 Shift
+        self._send(flags, keycode=56)  # 오른쪽이 눌린 채 왼쪽 뗌
+        self.mods = frozenset({"ALT"})
+        self._send(flags, keycode=60)
+        self.mods = frozenset()
+        self._send(flags, keycode=58)
+        self.active = False
+        self.mods = frozenset({"SHIFT"})
+        self.assertEqual(self._send(flags, keycode=60), "passed")
+        self.mods = frozenset()
+        self.assertEqual(self._send(flags, keycode=60), "passed")
+
     def test_chord_needs_exact_modifiers(self) -> None:
         self.start_trigger = "CMD+SHIFT"
         self.mods = frozenset({"CMD", "SHIFT", "ALT"})
