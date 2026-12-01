@@ -227,8 +227,8 @@ def run_scenarios(
         )
     not_front: list[str] = []
     client.set_state(SCENARIO_STEPS[0].state)
-    processor.start()
     try:
+        processor.start()
         for step in SCENARIO_STEPS:
             client.set_state(step.state)
             client.send(f"mark {step.label}")
@@ -304,8 +304,12 @@ def main(argv: list[str] | None = None) -> int:
         not_front = run_scenarios(
             client, coords.pid, profile.event_list, args.step_seconds
         )
-    except SetupError as exc:
-        print(f"[SETUP FAIL] {exc}\n임시 폴더: {workdir}")
+    except (SetupError, RuntimeError, ValueError, OSError, queue.Empty) as exc:
+        # fixture 무응답·명령 거부·좌표 형식 오류·파이프 끊김도 준비 실패(2)로 본다.
+        print(f"[SETUP FAIL] {type(exc).__name__}: {exc}\n임시 폴더: {workdir}")
+        return 2
+    except KeyboardInterrupt:
+        print(f"\n[중단] 임시 폴더: {workdir}")
         return 2
     finally:
         client.close()
