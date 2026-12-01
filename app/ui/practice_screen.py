@@ -1,13 +1,16 @@
-"""E2E 테스트 대상 창(fixture). 수동 E2E의 "실제 실행" 1~4·7번 준비용이다.
+"""연습 화면: 색 패치 3개와 10칸 게이지를 보이고 이 창이 받은 키를 기록한다.
 
-색 패치 3개와 10칸 게이지를 보이고, 이 창이 받은 키 입력을 화면 목록과 JSONL
-파일에 남긴다. 패치·게이지는 버튼(마우스) 또는 stdin 명령으로만 바꾸고 키보드
-단축키는 두지 않는다. 그래서 받은 키는 모두 테스트 대상 키다(버튼은 포커스를
-받지 않아 Space·Enter로 눌리지 않는다).
+게임 없이 캡처·조건·그룹·게이지를 시험하고, 프로필이 실제로 키를 보내는지
+확인하는 대상 창이다. 실행 창 ⚙ 메뉴의 "연습 화면…"이 별도 프로세스로 띄운다
+(실행 대상 PID가 앱 자신이 되지 않게). E2E 스모크(`tests/e2e/smoke.py`)도 쓴다.
 
-실행(단독, 앱으로 수동 E2E를 할 때):
+패치·게이지는 버튼(마우스) 또는 stdin 명령으로만 바꾸고 키보드 단축키는 두지
+않는다. 그래서 받은 키는 모두 시험 대상 키다(버튼은 포커스를 받지 않아
+Space·Enter로 눌리지 않는다).
 
-    uv run -m tests.e2e.fixture_app --log /tmp/ks-keys.jsonl --coords /tmp/ks-coords.json
+단독 실행:
+
+    uv run -m app.ui.practice_screen [--lang ko] [--log keys.jsonl] [--coords coords.json]
 
 - 키 로그(--log): 한 줄에 하나씩 `{"type": "key", "key": "A", "t": <monotonic>}`,
   stdin `mark 이름`은 `{"type": "mark", "label": "이름", "t": ...}`.
@@ -15,7 +18,7 @@
   (앱 프로필 좌표계: macOS 포인트, Windows는 주 모니터 배율을 곱한 물리 픽셀)를 쓴다.
 - stdin 명령(줄 단위): `patch 1 on|off`, `gauge 0..10`, `gauge hide|show`,
   `mark 이름`, `quit`. 처리하면 stdout에 `ok <명령>`, 틀리면 `error <사유>`를 쓴다.
-  stdin이 닫히면 창을 닫는다(스모크 스크립트가 죽어도 남지 않게).
+  stdin이 닫히면 창을 닫는다(띄운 앱이나 스모크가 끝나면 함께 닫히게).
 """
 
 from __future__ import annotations
@@ -42,19 +45,20 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.storage.json_objects import write_text_atomic
-from app.ui.capture_hud import capture_scale
-from tests.e2e.smoke_logic import (
+from app.presenters.practice_screen import (
     GAUGE_CELLS,
     Command,
-    FixtureState,
     LogEntry,
+    PracticeState,
     apply_command,
     log_line,
     parse_command,
 )
+from app.storage.json_objects import write_text_atomic
+from app.ui.capture_hud import capture_scale
+from app.utils.i18n import SUPPORTED_LANGUAGES, set_language, txt
 
-# 테마와 무관하게 고정한 색. 기준색은 스모크가 캡처로 다시 읽으므로 구별만 되면 된다.
+# 테마와 무관하게 고정한 색. 프로필 기준색은 캡처로 읽으므로 구별만 되면 된다.
 PATCH_ON_COLORS = ("#e53935", "#43a047", "#1e88e5")
 PATCH_OFF_COLOR = "#5f5f5f"
 GAUGE_FILL_COLOR = "#ff9800"
@@ -66,10 +70,6 @@ CELL_SIZE = 18
 CELL_GAP = 6
 GAUGE_MARGIN = 4
 KEY_LIST_LIMIT = 200
-HELP_TEXT = (
-    "조작은 버튼(또는 stdin 명령)으로만 합니다. 이 창이 받은 키는 모두 기록됩니다.\n"
-    "stdin: patch 1 on|off · gauge 0..10 · gauge hide|show · mark 이름 · quit"
-)
 
 
 def key_name(event: QKeyEvent) -> str:
@@ -145,13 +145,15 @@ class _StdinBridge(QObject):
         self.closed.emit()
 
 
-class FixtureWindow(QWidget):
-    def __init__(self, log_path: Path, coords_path: Path | None = None) -> None:
+class PracticeWindow(QWidget):
+    def __init__(
+        self, log_path: Path | None = None, coords_path: Path | None = None
+    ) -> None:
         super().__init__()
-        self.setWindowTitle("KeystrokeSimulator E2E fixture")
-        self.state = FixtureState()
+        self.setWindowTitle(txt("Practice screen", "연습 화면"))
+        self.state = PracticeState()
         self.coords_path = coords_path
-        self._log = log_path.open("w", encoding="utf-8")
+        self._log = log_path.open("w", encoding="utf-8") if log_path else None
         self._export_timer = QTimer(self, singleShot=True, interval=200)
         self._export_timer.timeout.connect(self.export_coords)
 
@@ -159,7 +161,7 @@ class FixtureWindow(QWidget):
         self.patch_buttons: list[QPushButton] = []
         patch_row = QGridLayout()
         for i, swatch in enumerate(self.patches):
-            button = QPushButton(f"패치 {i + 1} 켜기/끄기")
+            button = QPushButton(txt("Patch {n} on/off", "패치 {n} 켜기/끄기", n=i + 1))
             button.clicked.connect(lambda _=False, n=i + 1: self._toggle_patch(n))
             self.patch_buttons.append(button)
             patch_row.addWidget(swatch, 0, i, Qt.AlignmentFlag.AlignCenter)
@@ -168,7 +170,7 @@ class FixtureWindow(QWidget):
         self.gauge = GaugeWidget()
         self.btn_minus = QPushButton("−")
         self.btn_plus = QPushButton("+")
-        self.btn_hide = QPushButton("가리기/보이기")
+        self.btn_hide = QPushButton(txt("Hide/show", "가리기/보이기"))
         self.btn_minus.clicked.connect(lambda: self._set_gauge(self.state.gauge - 1))
         self.btn_plus.clicked.connect(lambda: self._set_gauge(self.state.gauge + 1))
         self.btn_hide.clicked.connect(self._toggle_hidden)
@@ -179,7 +181,13 @@ class FixtureWindow(QWidget):
         gauge_row.addStretch(1)
 
         self.status = QLabel()
-        self.help = QLabel(HELP_TEXT)
+        self.help = QLabel(
+            txt(
+                "Change the screen with the buttons only. Every key this window"
+                " receives is listed below.",
+                "화면은 버튼으로만 바꿉니다. 이 창이 받은 키는 모두 아래에 기록됩니다.",
+            )
+        )
         self.key_list = QListWidget()
 
         layout = QVBoxLayout(self)
@@ -187,7 +195,7 @@ class FixtureWindow(QWidget):
         layout.addLayout(gauge_row)
         layout.addWidget(self.status)
         layout.addWidget(self.help)
-        layout.addWidget(QLabel("받은 키 (monotonic 초):"))
+        layout.addWidget(QLabel(txt("Received keys (seconds):", "받은 키 (초):")))
         layout.addWidget(self.key_list)
 
         # 키는 모두 창이 받는다. 자식이 포커스를 가지면 Space·Enter가 버튼을 누른다.
@@ -239,12 +247,19 @@ class FixtureWindow(QWidget):
             swatch.set_color(color if on else PATCH_OFF_COLOR)
         self.gauge.set_state(self.state.gauge, self.state.gauge_hidden)
         patches = " ".join(
-            f"{i}={'켜짐' if on else '꺼짐'}"
+            f"{i}={txt('on', '켜짐') if on else txt('off', '꺼짐')}"
             for i, on in enumerate(self.state.patches, start=1)
         )
-        shown = "가림" if self.state.gauge_hidden else "보임"
+        shown = txt("hidden", "가림") if self.state.gauge_hidden else txt("shown", "보임")
         self.status.setText(
-            f"패치: {patches}  |  게이지: {self.state.gauge}/{GAUGE_CELLS} ({shown})"
+            txt(
+                "Patches: {patches}  |  Gauge: {value}/{cells} ({shown})",
+                "패치: {patches}  |  게이지: {value}/{cells} ({shown})",
+                patches=patches,
+                value=self.state.gauge,
+                cells=GAUGE_CELLS,
+                shown=shown,
+            )
         )
 
     # -- 키 기록 ------------------------------------------------------------
@@ -263,14 +278,14 @@ class FixtureWindow(QWidget):
         return False  # Tab도 기록 대상 키로 받는다.
 
     def _write(self, entry: LogEntry) -> None:
-        if not self._log.closed:
+        if self._log is not None and not self._log.closed:
             self._log.write(log_line(entry) + "\n")
             self._log.flush()
 
     # -- 좌표 ---------------------------------------------------------------
 
     def coords_payload(self) -> dict[str, object]:
-        """패치 중심과 게이지 칸 중심의 캡처 좌표(`smoke_logic.parse_coords` 형식)."""
+        """패치 중심과 게이지 칸 중심의 캡처 좌표(E2E 스모크 `parse_coords` 형식)."""
         scale = capture_scale()
 
         def capture(widget: QWidget, local: QPoint) -> list[int]:
@@ -301,25 +316,28 @@ class FixtureWindow(QWidget):
 
     def closeEvent(self, event: object) -> None:
         self._export_timer.stop()
-        self._log.close()
+        if self._log is not None:
+            self._log.close()
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="python -m tests.e2e.fixture_app",
-        description="E2E 테스트 대상 창: 색 패치·게이지를 보이고 받은 키를 기록한다.",
+        prog="python -m app.ui.practice_screen",
+        description="연습 화면: 색 패치·게이지를 보이고 받은 키를 기록한다.",
         epilog=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--log", type=Path, required=True, help="키 로그 JSONL 경로")
+    parser.add_argument("--lang", choices=SUPPORTED_LANGUAGES, help="UI 언어")
+    parser.add_argument("--log", type=Path, help="키 로그 JSONL 경로")
     parser.add_argument("--coords", type=Path, help="좌표 JSON 경로")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    set_language(args.lang)
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = FixtureWindow(args.log, args.coords)
+    window = PracticeWindow(args.log, args.coords)
     bridge = _StdinBridge()
 
     def on_line(line: str) -> None:

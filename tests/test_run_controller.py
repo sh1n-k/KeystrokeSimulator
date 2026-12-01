@@ -19,6 +19,7 @@ from app.presenters.run_input import RunInputController
 from app.presenters.run_support import (
     RunSelection,
     match_process_index,
+    process_index_for_pid,
     migrate_legacy_run_profiles,
     runnable_events,
 )
@@ -123,6 +124,10 @@ class TestMatchProcessIndex(unittest.TestCase):
     def test_ambiguous_or_missing_name_is_not_guessed(self):
         self.assertIsNone(match_process_index("Tool (9)", PROCESS_ITEMS))
         self.assertIsNone(match_process_index("Gone (3)", PROCESS_ITEMS))
+
+    def test_index_for_pid_matches_pid_only(self):
+        self.assertEqual(process_index_for_pid(PROCESS_ITEMS, 2), 3)
+        self.assertIsNone(process_index_for_pid(PROCESS_ITEMS, 9))
 
     def test_saved_name_without_pid_matches_unique_name(self):
         self.assertEqual(match_process_index("Game", PROCESS_ITEMS), 1)

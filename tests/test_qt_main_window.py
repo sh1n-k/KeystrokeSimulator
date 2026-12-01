@@ -19,6 +19,7 @@ from app.storage.run_sets_storage import (
     rename_run_set,
     upsert_run_set,
 )
+from app.ui import main_window as main_window_module
 from app.ui.main_window import RunWindow
 from app.utils.i18n import set_language
 
@@ -272,6 +273,26 @@ class TestRunWindow(unittest.TestCase):
         self.assertTrue(states["workspace"])
         self.assertFalse(states["settings"])
         self.assertFalse(states["quick"])
+        self.assertFalse(states["practice"])
+
+    def test_practice_screen_opens_once_and_becomes_target(self) -> None:
+        proc = MagicMock(pid=9001)
+        proc.poll.return_value = None
+        with (
+            patch.object(main_window_module.subprocess, "Popen", return_value=proc) as popen,
+            patch.object(main_window_module.QTimer, "singleShot"),
+        ):
+            self.window.open_practice_screen()
+            self.window.open_practice_screen()  # 이미 열려 있으면 다시 띄우지 않는다
+
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0][1:3], ["-m", "app.ui.practice_screen"])
+        with patch(
+            "app.ui.main_window.ProcessCollector.get",
+            return_value=[*PROCS, ("Python", 9001, None)],
+        ):
+            self.window._select_practice_target()
+        self.assertEqual(self.window.process_combo.currentText(), "Python (9001)")
 
 
     def _write_logs(self) -> tuple[Path, Path]:

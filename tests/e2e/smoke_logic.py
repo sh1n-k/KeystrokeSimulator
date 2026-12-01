@@ -1,9 +1,9 @@
 """E2E 스모크의 순수 로직. Qt·OS 없이 단위 테스트한다.
 
-fixture 명령 형식과 상태 전이, 키 로그(JSONL) 파싱, 시나리오 기대값 비교,
+연습 화면을 상태로 만드는 명령, 키 로그(JSONL) 파싱, 시나리오 기대값 비교,
 fixture가 내보낸 좌표와 보정한 색으로 임시 프로필을 만드는 변환을 둔다.
-fixture(`tests/e2e/fixture_app.py`)와 스모크 스크립트(`tests/e2e/smoke.py`)가
-함께 쓴다.
+스모크 스크립트(`tests/e2e/smoke.py`)가 쓴다. 화면 상태·명령·로그 줄 형식은
+`app/presenters/practice_screen.py`에 있다.
 """
 
 from __future__ import annotations
@@ -11,78 +11,27 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
-from typing import Literal
 
 from app.domain.gauge import classify_cell, gauge_value_from_states
 from app.domain.models import EventModel, GaugeCondition, ProfileModel
-
-PATCH_COUNT = 3
-GAUGE_CELLS = 10
+from app.presenters.practice_screen import (
+    GAUGE_CELLS,
+    PATCH_COUNT,
+    LogEntry,
+    PracticeState,
+)
 
 RGB = tuple[int, int, int]
 Point = tuple[int, int]
 
 
 # ---------------------------------------------------------------------------
-# fixture 상태와 명령
+# 연습 화면 명령
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class FixtureState:
-    patches: tuple[bool, ...] = (False,) * PATCH_COUNT
-    gauge: int = GAUGE_CELLS
-    gauge_hidden: bool = False
-
-
-@dataclass(frozen=True)
-class Command:
-    """fixture stdin 한 줄. `patch 1 on`, `gauge 3`, `gauge hide`, `mark 이름`, `quit`."""
-
-    kind: Literal["patch", "gauge", "hide", "show", "mark", "quit"]
-    index: int = 0
-    on: bool = False
-    value: int = 0
-    label: str = ""
-
-
-def parse_command(line: str) -> Command:
-    parts = line.split()
-    if not parts:
-        raise ValueError("empty command")
-    head, args = parts[0], parts[1:]
-    if head == "quit" and not args:
-        return Command("quit")
-    if head == "mark" and args:
-        return Command("mark", label=" ".join(args))
-    if head == "patch" and len(args) == 2 and args[1] in ("on", "off"):
-        if args[0].isdigit() and 1 <= int(args[0]) <= PATCH_COUNT:
-            return Command("patch", index=int(args[0]), on=args[1] == "on")
-    if head == "gauge" and len(args) == 1:
-        if args[0] == "hide":
-            return Command("hide")
-        if args[0] == "show":
-            return Command("show")
-        if args[0].isdigit() and 0 <= int(args[0]) <= GAUGE_CELLS:
-            return Command("gauge", value=int(args[0]))
-    raise ValueError(f"unknown command: {line.strip()!r}")
-
-
-def apply_command(state: FixtureState, command: Command) -> FixtureState:
-    """화면 상태를 바꾸는 명령만 반영한다(`mark`·`quit`은 상태를 그대로 둔다)."""
-    if command.kind == "patch":
-        patches = list(state.patches)
-        patches[command.index - 1] = command.on
-        return replace(state, patches=tuple(patches))
-    if command.kind == "gauge":
-        return replace(state, gauge=command.value)
-    if command.kind in ("hide", "show"):
-        return replace(state, gauge_hidden=command.kind == "hide")
-    return state
-
-
-def state_commands(state: FixtureState) -> list[str]:
-    """fixture를 `state`로 만드는 명령 줄들."""
+def state_commands(state: PracticeState) -> list[str]:
+    """연습 화면을 `state`로 만드는 명령 줄들."""
     lines = [
         f"patch {i} {'on' if on else 'off'}"
         for i, on in enumerate(state.patches, start=1)
@@ -95,20 +44,6 @@ def state_commands(state: FixtureState) -> list[str]:
 # ---------------------------------------------------------------------------
 # 키 로그
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class LogEntry:
-    """fixture 로그 한 줄. kind가 key면 name은 키 이름, mark면 단계 이름이다."""
-
-    kind: Literal["key", "mark"]
-    name: str
-    t: float
-
-
-def log_line(entry: LogEntry) -> str:
-    field = "key" if entry.kind == "key" else "label"
-    return json.dumps({"type": entry.kind, field: entry.name, "t": entry.t})
 
 
 def parse_log(lines: Iterable[str]) -> list[LogEntry]:
@@ -147,12 +82,12 @@ SCENARIO_TITLES = {
 class Step:
     scenario: str
     label: str
-    state: FixtureState
+    state: PracticeState
     expected: Set[str]
     """이 단계에서 한 번 이상 눌려야 하는 키. 나머지 TESTED_KEYS는 눌리면 안 된다."""
 
 
-_BASE = FixtureState()
+_BASE = PracticeState()
 SCENARIO_STEPS: tuple[Step, ...] = (
     Step("a", "a-patch-off", _BASE, frozenset()),
     Step("a", "a-patch-on", replace(_BASE, patches=(True, False, False)), {"A"}),
@@ -167,7 +102,7 @@ SCENARIO_STEPS: tuple[Step, ...] = (
 AFTER_STOP_STEP = Step(
     "d",
     "d-after-stop",
-    FixtureState(patches=(True,) * PATCH_COUNT, gauge=0),
+    PracticeState(patches=(True,) * PATCH_COUNT, gauge=0),
     frozenset(),
 )
 END_MARK = "end"
@@ -296,8 +231,8 @@ class CalibratedColors:
 
 # 보정할 때 게이지를 이 칸 수로 두고 첫 칸에서 채움 색, 마지막 칸에서 빈 칸 색을 읽는다.
 CALIBRATION_GAUGE = 5
-CALIBRATION_ON = FixtureState(patches=(True,) * PATCH_COUNT, gauge=CALIBRATION_GAUGE)
-CALIBRATION_OFF = FixtureState(gauge=CALIBRATION_GAUGE, gauge_hidden=True)
+CALIBRATION_ON = PracticeState(patches=(True,) * PATCH_COUNT, gauge=CALIBRATION_GAUGE)
+CALIBRATION_OFF = PracticeState(gauge=CALIBRATION_GAUGE, gauge_hidden=True)
 
 
 def calibrate(

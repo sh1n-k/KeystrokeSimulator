@@ -7,30 +7,26 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton
 
-from tests.e2e.fixture_app import (
+from app.presenters.practice_screen import GAUGE_CELLS, PracticeState
+from app.ui.practice_screen import (
     GAUGE_COVER_COLOR,
     GAUGE_FILL_COLOR,
     PATCH_OFF_COLOR,
     PATCH_ON_COLORS,
-    FixtureWindow,
+    PracticeWindow,
 )
-from tests.e2e.smoke_logic import (
-    GAUGE_CELLS,
-    FixtureState,
-    parse_coords,
-    parse_log,
-)
+from tests.e2e.smoke_logic import parse_coords, parse_log
 from tests.qt_support import qt_app
 
 
-class FixtureWindowTest(unittest.TestCase):
+class PracticeWindowTest(unittest.TestCase):
     def setUp(self):
         self.app = qt_app()
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.log = Path(tmp.name) / "keys.jsonl"
         self.coords = Path(tmp.name) / "coords.json"
-        self.window = FixtureWindow(self.log, self.coords)
+        self.window = PracticeWindow(self.log, self.coords)
         self.addCleanup(self.app.processEvents)
         self.addCleanup(self.window.close)
         self.window.move(40, 60)
@@ -75,7 +71,7 @@ class FixtureWindowTest(unittest.TestCase):
         self.assertEqual(w.handle_line("mark step-1"), "ok mark step-1")
         self.assertEqual(
             w.state,
-            FixtureState(patches=(False, True, False), gauge=3, gauge_hidden=True),
+            PracticeState(patches=(False, True, False), gauge=3, gauge_hidden=True),
         )
         self.assertEqual(w.patches[1].color.name(), PATCH_ON_COLORS[1])
         self.assertEqual(w.patches[0].color.name(), PATCH_OFF_COLOR)
@@ -115,6 +111,12 @@ class FixtureWindowTest(unittest.TestCase):
         self.assertEqual(w.state.patches[0], True)  # Space가 버튼을 누르지 않았다
         times = [e.t for e in self.entries()]
         self.assertEqual(times, sorted(times))
+
+    def test_runs_without_log_file(self):
+        window = PracticeWindow()
+        self.addCleanup(window.close)
+        QTest.keyClick(window, Qt.Key.Key_A)
+        self.assertEqual(window.key_list.count(), 1)
 
     def test_gauge_buttons_stay_in_range(self):
         w = self.window
