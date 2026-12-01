@@ -35,7 +35,7 @@ from app.presenters.settings_form import (
 )
 from app.storage.app_state import StateUtils
 from app.ui import style
-from app.ui.dialogs import KeyCaptureEdit
+from app.ui.dialogs import KeyCaptureEdit, TriggerCaptureEdit
 from app.utils.i18n import LANGUAGE_LABELS, SUPPORTED_LANGUAGES, txt
 from app.utils.notification_sound_packs import (
     normalize_notification_sound_pack,
@@ -156,7 +156,6 @@ class SettingsDialog(QDialog):
     def _build_keys_group(self) -> QGroupBox:
         group = QGroupBox(txt("Start / Stop", "시작 / 중지"))
         layout = QVBoxLayout(group)
-        # macOS는 Option+Shift 고정이라 키 칸 없이 켜고 끄기만 둔다.
         self.key_edit: KeyCaptureEdit | None = None
         if self.form.is_windows:
             row = QHBoxLayout()
@@ -182,17 +181,31 @@ class SettingsDialog(QDialog):
                 "시작/중지: A-Z, 0-9, 특수키만 허용됩니다.",
             )
         else:
-            self.hotkey_check = QCheckBox(
+            row = QHBoxLayout()
+            row.addWidget(QLabel(txt("Start/Stop Input:", "시작/중지 입력:")))
+            self.key_edit = TriggerCaptureEdit()
+            self.key_edit.setPlaceholderText(txt("Press Input", "입력"))
+            self.key_edit.setFixedWidth(140)
+            self.key_edit.setToolTip(
                 txt(
-                    "Enable Start/Stop Key (Option+Shift)",
-                    "시작/중지 키 사용 (Option+Shift)",
+                    "Click, then press a key or modifiers (e.g. ⌘⇧), "
+                    "scroll, or press the wheel or a side button.",
+                    "클릭한 뒤 키나 수정키 조합(예: ⌘⇧)을 누르거나, 휠을 굴리거나, "
+                    "휠 클릭·추가 버튼을 누르세요.",
                 )
             )
+            self.key_edit.keyCaptured.connect(self._on_key_captured)
+            self.hotkey_check = QCheckBox(txt("Enable", "사용"))
             self.hotkey_check.toggled.connect(self._on_mac_hotkey_toggled)
-            layout.addWidget(self.hotkey_check)
+            row.addWidget(self.key_edit)
+            row.addWidget(self.hotkey_check)
+            row.addStretch(1)
+            layout.addLayout(row)
             hint = txt(
-                "macOS: Start/Stop is Option+Shift.",
-                "macOS: 시작/중지는 Option+Shift입니다.",
+                "Key, 2+ modifiers, wheel, wheel click, or side buttons. "
+                "Left/right click cannot be used. Works only while the target app is in front.",
+                "키 하나, 수정키 2개 이상 조합, 휠, 휠 클릭, 추가 버튼. "
+                "좌·우 클릭은 쓸 수 없습니다. 대상 앱이 앞에 있을 때만 동작합니다.",
             )
         self.keys_hint = QLabel(hint)
         style.caption(self.keys_hint)

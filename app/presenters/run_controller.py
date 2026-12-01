@@ -303,12 +303,10 @@ class RunController(RunReadinessMixin):
             self.reset_runtime_toggle_session()
             return False
 
-        # Keep the macOS bg key poller alive while Option+Shift may still be held.
+        # macOS tap/poll은 트리거를 누르고 있는 동안에도 살려 둔다. 단축키 묶음
+        # 트리거는 실행 상태를 직접 읽으므로 다시 걸 필요가 없다.
         if platform.system() != "Darwin" or not self.input.ctrl_check_active:
             self.input.setup_event_handlers()
-        else:
-            # mac tap/poll은 키보드 트리거만 본다. 휠·마우스 버튼 트리거는 따로 듣는다.
-            self.input.start_runtime_toggle_mouse_listener()
 
         self.input.run_pid = selected_process_pid(process)
         self.keystroke_processor.start()
@@ -357,8 +355,6 @@ class RunController(RunReadinessMixin):
         self.gauge_text = ""
         if platform.system() != "Darwin" or not self.settings.toggle_start_stop_mac:
             self.input.setup_event_handlers()
-        else:
-            self.input.stop_runtime_toggle_mouse_listener()
 
         if safe_call(self.host.is_alive):
             self.sound_player.play_stop_sound()

@@ -327,6 +327,7 @@ class TestRuntimeToggleUtils(unittest.TestCase):
                 (),
                 {
                     "toggle_start_stop_mac": False,
+                    "mac_start_stop_trigger": "ALT+SHIFT",
                     "use_alt_shift_hotkey": False,
                     "start_stop_key": "DISABLED",
                 },
@@ -365,6 +366,7 @@ class TestRuntimeToggleUtils(unittest.TestCase):
                 (),
                 {
                     "toggle_start_stop_mac": False,
+                    "mac_start_stop_trigger": "ALT+SHIFT",
                     "use_alt_shift_hotkey": False,
                     "start_stop_key": "DISABLED",
                 },
@@ -406,6 +408,7 @@ class TestRuntimeToggleUtils(unittest.TestCase):
                 (),
                 {
                     "toggle_start_stop_mac": True,
+                    "mac_start_stop_trigger": "ALT+SHIFT",
                     "use_alt_shift_hotkey": False,
                     "start_stop_key": "`",
                 },
@@ -467,6 +470,7 @@ class TestRuntimeToggleUtils(unittest.TestCase):
                 (),
                 {
                     "toggle_start_stop_mac": False,
+                    "mac_start_stop_trigger": "ALT+SHIFT",
                     "use_alt_shift_hotkey": False,
                     "start_stop_key": "DISABLED",
                 },
@@ -500,6 +504,7 @@ class TestRuntimeToggleUtils(unittest.TestCase):
                 (),
                 {
                     "toggle_start_stop_mac": False,
+                    "mac_start_stop_trigger": "ALT+SHIFT",
                     "use_alt_shift_hotkey": False,
                     "start_stop_key": "DISABLED",
                 },

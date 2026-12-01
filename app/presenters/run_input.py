@@ -26,6 +26,7 @@ from app.domain.runtime_toggle import (
     is_wheel_runtime_toggle_trigger,
     normalize_runtime_toggle_listener_key,
     normalize_runtime_toggle_trigger,
+    resolve_start_stop_trigger,
 )
 from app.platform.global_input import (
     ALT_KEYS,
@@ -38,7 +39,7 @@ from app.platform.mac_hotkey_tap import MacHotkeyTapListener
 from app.platform.mac_key_poll import MacKeyPollListener
 from app.platform.system import ProcessUtils
 
-# macOS Option+Shift: prefer CGEventTap (consume + CFRunLoop); poll is fallback.
+# macOS 시작/중지·단축키 묶음: CGEventTap(가로채기)을 쓰고, 못 만들면 폴링한다.
 MAC_POLL_INTERVAL_MS = 10
 MAC_ALT_SHIFT_DEBOUNCE_SECONDS = 0.2
 # Poll-only hold filter (tap fires on chord rising edge, no hold delay).
@@ -78,7 +79,8 @@ class RunInputController:
         self.latest_scroll_time: float | None = None
         self.last_runtime_toggle_time = 0.0
         self.latest_runtime_scroll_time: float | None = None
-        # 실행 중 대상 pid. macOS tap/poll 스레드가 UI를 읽지 않도록 시작 때 잡는다.
+        # 대상 pid(실행 전에는 선택한 대상, 실행 중에는 실행 대상). macOS tap/poll
+        # 스레드가 UI를 읽지 않고 대상이 앞에 있는지 보도록 미리 잡아 둔다.
         self.run_pid: int | None = None
 
     # ── global input listeners ─────────────────────────────────────────
@@ -90,12 +92,9 @@ class RunInputController:
         runtime_toggle_trigger = normalize_runtime_toggle_trigger(
             self._owner.runtime_toggle_key
         )
-        use_mac_hotkeys = platform.system() == "Darwin" and (
-            self._owner.settings.toggle_start_stop_mac
-            or (
-                self._owner.runtime_toggle_enabled
-                and is_keyboard_runtime_toggle_trigger(runtime_toggle_trigger)
-            )
+        use_mac_hotkeys = platform.system() == "Darwin" and bool(
+            resolve_start_stop_trigger(self._owner.settings)
+            or (self._owner.runtime_toggle_enabled and runtime_toggle_trigger)
         )
         if use_mac_hotkeys:
             self._start_mac_hotkeys()
@@ -140,12 +139,17 @@ class RunInputController:
             self.router.add(self.keyboard_listener)
 
     def start_runtime_toggle_mouse_listener(self) -> None:
-        """휠·마우스 버튼 단축키 묶음 트리거를 듣는다. 키보드 트리거는 다른 리스너가 맡는다."""
+        """휠·마우스 버튼 단축키 묶음 트리거를 듣는다. 키보드 트리거는 다른 리스너가,
+        macOS는 CGEventTap이 맡는다."""
         self.stop_runtime_toggle_mouse_listener()
         trigger = normalize_runtime_toggle_trigger(self._owner.runtime_toggle_key)
-        if not self._owner.runtime_toggle_enabled or not (
-            is_wheel_runtime_toggle_trigger(trigger)
-            or is_mouse_button_runtime_toggle_trigger(trigger)
+        if (
+            platform.system() == "Darwin"
+            or not self._owner.runtime_toggle_enabled
+            or not (
+                is_wheel_runtime_toggle_trigger(trigger)
+                or is_mouse_button_runtime_toggle_trigger(trigger)
+            )
         ):
             return
         self.runtime_toggle_mouse_listener = cast(
@@ -236,18 +240,18 @@ class RunInputController:
         )
 
     def _start_mac_hotkeys(self) -> None:
-        """Arm macOS Option+Shift / runtime key via CGEventTap; poll fallback."""
+        """macOS 시작/중지·단축키 묶음 트리거를 CGEventTap으로 받고, 안 되면 폴링한다."""
         self.ctrl_check_active = True
         self.router.begin_responsiveness()
         tap = MacHotkeyTapListener(
             self.router,
-            debounce_seconds=MAC_ALT_SHIFT_DEBOUNCE_SECONDS,
-            runtime_debounce_seconds=RUNTIME_TOGGLE_DEBOUNCE_SECONDS,
-            start_stop_enabled=self._mac_start_stop_enabled_for_poll,
-            runtime_toggle_enabled=self._mac_runtime_toggle_enabled_for_poll,
-            runtime_key_provider=self._mac_runtime_key_for_poll,
+            start_stop_trigger=self._mac_start_stop_trigger,
+            runtime_trigger=self._mac_runtime_trigger,
+            target_active=self._mac_target_active,
             on_start_stop=self.on_mac_start_stop_chord,
             on_runtime_toggle=self.on_mac_runtime_toggle_chord,
+            debounce_seconds=MAC_ALT_SHIFT_DEBOUNCE_SECONDS,
+            runtime_debounce_seconds=RUNTIME_TOGGLE_DEBOUNCE_SECONDS,
         )
         tap.start()
         if tap.is_active:
@@ -262,49 +266,43 @@ class RunInputController:
             pass
         logger.warning(
             "macOS hotkeys: CGEventTap unavailable; falling back to key-state poll "
-            "(Option+Shift will still reach the focused app)"
+            "(triggers still reach the focused app; mouse triggers are not detected)"
         )
         self._start_mac_key_polling()
 
     def _start_mac_key_polling(self) -> None:
-        """Fallback: detect Option+Shift on a bg thread without consuming events."""
+        """Fallback: detect triggers on a bg thread without consuming events."""
         self.ctrl_check_active = True
         listener = MacKeyPollListener(
             self.router,
+            start_stop_trigger=self._mac_start_stop_trigger,
+            runtime_trigger=self._mac_runtime_trigger,
+            target_active=self._mac_target_active,
+            on_start_stop=self.on_mac_start_stop_chord,
+            on_runtime_toggle=self.on_mac_runtime_toggle_chord,
             interval_ms=MAC_POLL_INTERVAL_MS,
             hold_seconds=MAC_ALT_SHIFT_HOLD_SECONDS,
             debounce_seconds=MAC_ALT_SHIFT_DEBOUNCE_SECONDS,
             runtime_debounce_seconds=RUNTIME_TOGGLE_DEBOUNCE_SECONDS,
-            start_stop_enabled=self._mac_start_stop_enabled_for_poll,
-            runtime_toggle_enabled=self._mac_runtime_toggle_enabled_for_poll,
-            runtime_key_provider=self._mac_runtime_key_for_poll,
-            on_start_stop=self.on_mac_start_stop_chord,
-            on_runtime_toggle=self.on_mac_runtime_toggle_chord,
         )
         self._mac_key_poll_listener = listener
         self.router.add(listener)
 
-    def _mac_start_stop_enabled_for_poll(self) -> bool:
-        return bool(self._owner.settings.toggle_start_stop_mac)
+    # 아래 셋은 tap/poll 스레드에서 불린다. host(UI)를 읽지 않는다.
 
-    def _mac_runtime_toggle_enabled_for_poll(self) -> bool:
-        """tap/poll 스레드에서 불린다. host(UI)를 읽지 않는다."""
+    def _mac_start_stop_trigger(self) -> str | None:
+        return resolve_start_stop_trigger(self._owner.settings)
+
+    def _mac_runtime_trigger(self) -> str | None:
         if not self._owner.runtime_toggle_enabled or not self._owner.is_running:
-            return False
-        if not ProcessUtils.is_process_active(self.run_pid):
-            return False
-        return is_keyboard_runtime_toggle_trigger(self._owner.runtime_toggle_key)
+            return None
+        return normalize_runtime_toggle_trigger(self._owner.runtime_toggle_key)
 
-    def _mac_runtime_key_for_poll(self) -> str | None:
-        if not self._owner.runtime_toggle_enabled:
-            return None
-        trigger = normalize_runtime_toggle_trigger(self._owner.runtime_toggle_key)
-        if not is_keyboard_runtime_toggle_trigger(trigger):
-            return None
-        return trigger
+    def _mac_target_active(self) -> bool:
+        return ProcessUtils.is_process_active(self.run_pid)
 
     def on_mac_start_stop_chord(self) -> None:
-        """Main-thread: Option+Shift chord accepted by bg poller."""
+        """Main-thread: start/stop trigger accepted by bg tap/poller."""
         if not self.ctrl_check_active:
             return
         self.last_alt_shift_toggle_time = time.time()

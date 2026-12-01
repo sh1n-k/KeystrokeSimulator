@@ -13,6 +13,10 @@ from typing import Literal
 from loguru import logger
 
 from app.domain.models import UserSettings
+from app.domain.runtime_toggle import (
+    display_mac_start_stop_trigger,
+    normalize_mac_start_stop_trigger,
+)
 from app.domain.validation import settings_number_entry_valid, start_stop_key_valid
 from app.storage.settings_storage import (
     USER_SETTINGS_PATH,
@@ -75,27 +79,31 @@ class SettingsForm:
 
     @property
     def key_capture_enabled(self) -> bool:
-        """키 칸이 입력을 받는지. Windows는 Alt+Shift가 꺼졌을 때만.
-        macOS는 Option+Shift 고정이라 키 칸이 없다."""
+        """키 칸이 입력을 받는지. Windows는 Alt+Shift가 꺼졌을 때, macOS는
+        시작/중지 단축키가 켜졌을 때."""
         if self.is_windows:
             return not self.settings.use_alt_shift_hotkey
-        return False
+        return self.settings.toggle_start_stop_mac
 
     def set_use_alt_shift(self, enabled: bool) -> None:
         self.settings.use_alt_shift_hotkey = enabled
 
     def set_mac_hotkey_enabled(self, enabled: bool) -> None:
-        """켜면 DISABLED를 기본 키로, 끄면 DISABLED로."""
         self.settings.toggle_start_stop_mac = enabled
-        if not enabled:
-            self.settings.start_stop_key = "DISABLED"
-        elif self.settings.start_stop_key == "DISABLED":
-            self.settings.start_stop_key = UserSettings().start_stop_key
 
     def capture_key(self, key: str) -> bool:
-        """눌린 키 이름을 시작/중지 키로 받는다. 받으면 True."""
+        """눌린 입력을 시작/중지 키로 받는다. 받으면 True.
+
+        macOS는 키 하나, 수정키 조합("CMD+SHIFT"), 휠·마우스 버튼 값도 받는다.
+        """
         if not self.key_capture_enabled:
             return False
+        if not self.is_windows:
+            trigger = normalize_mac_start_stop_trigger(key)
+            if trigger is None:
+                return False
+            self.settings.mac_start_stop_trigger = trigger
+            return True
         key = key.upper()
         if not start_stop_key_valid(key):
             return False
@@ -105,6 +113,8 @@ class SettingsForm:
     @property
     def start_stop_key_display(self) -> str:
         """키 칸에 보일 값. 지정되지 않았으면 빈 문자열."""
+        if not self.is_windows:
+            return display_mac_start_stop_trigger(self.settings.mac_start_stop_trigger)
         key = self.settings.start_stop_key
         return "" if key in _UNSET_START_STOP_KEYS else key
 
@@ -135,9 +145,15 @@ class SettingsForm:
         """검증하고, 통과하면 저장할 설정을 돌려준다."""
         candidate = replace(self.settings)
         candidate.language = normalize_language(candidate.language)
-        missing_key = candidate.start_stop_key in _UNSET_START_STOP_KEYS
-        # macOS는 Option+Shift 고정이라 키가 필요 없다.
-        needs_key = self.is_windows and not candidate.use_alt_shift_hotkey
+        if self.is_windows:
+            needs_key = not candidate.use_alt_shift_hotkey
+            missing_key = candidate.start_stop_key in _UNSET_START_STOP_KEYS
+        else:
+            needs_key = candidate.toggle_start_stop_mac
+            missing_key = (
+                normalize_mac_start_stop_trigger(candidate.mac_start_stop_trigger)
+                is None
+            )
         if needs_key and missing_key:
             return (
                 FormError(

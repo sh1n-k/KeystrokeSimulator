@@ -55,24 +55,36 @@ class TestLoad(SettingsFormTestCase):
 
 
 class TestStartStopKey(SettingsFormTestCase):
-    def test_mac_disable_sets_disabled_and_enable_restores_default(self) -> None:
-        form = self.form(start_stop_key="Q")
+    def test_mac_captures_key_chord_and_mouse_triggers(self) -> None:
+        form = self.form()
+
+        self.assertEqual(form.start_stop_key_display, "⌥⇧")
+        for captured, saved, shown in (
+            ("a", "A", "A"),
+            ("SHIFT+CMD", "CMD+SHIFT", "⌘⇧"),
+            ("W_DN", "W_DN", "Wheel ↓"),
+            ("MB_2", "MB_2", "Wheel click"),
+        ):
+            self.assertTrue(form.capture_key(captured), captured)
+            self.assertEqual(form.settings.mac_start_stop_trigger, saved)
+            self.assertEqual(form.start_stop_key_display, shown)
+        self.assertIsInstance(form.submit(), SaveResult)
+        self.assertEqual(self.saved()["mac_start_stop_trigger"], "MB_2")
+
+    def test_mac_rejects_single_modifier_and_left_right_click(self) -> None:
+        form = self.form()
+
+        for captured in ("SHIFT", "CMD", "MB_0", "MB_1", "CMD+A", ""):
+            self.assertFalse(form.capture_key(captured), captured)
+        self.assertEqual(form.settings.mac_start_stop_trigger, "ALT+SHIFT")
+
+    def test_mac_toggle_keeps_trigger(self) -> None:
+        form = self.form(mac_start_stop_trigger="F5")
 
         form.set_mac_hotkey_enabled(False)
-        self.assertEqual(form.settings.start_stop_key, "DISABLED")
-
-        form.set_mac_hotkey_enabled(True)
-        self.assertEqual(form.settings.start_stop_key, "`")
-
-    def test_mac_has_no_key_field_and_needs_no_key(self) -> None:
-        """macOS는 Option+Shift 고정이라 키를 받지도, 요구하지도 않는다."""
-        form = self.form(start_stop_key="DISABLED")
-
-        self.assertTrue(form.settings.toggle_start_stop_mac)
         self.assertFalse(form.key_capture_enabled)
-        self.assertFalse(form.capture_key("a"))
-        self.assertIsInstance(form.submit(), SaveResult)
-        self.assertTrue(self.saved()["toggle_start_stop_mac"])
+        form.set_mac_hotkey_enabled(True)
+        self.assertEqual(form.settings.mac_start_stop_trigger, "F5")
 
     def test_mac_ignores_keys_while_disabled(self) -> None:
         form = self.form(toggle_start_stop_mac=False, start_stop_key="DISABLED")
@@ -126,14 +138,12 @@ class TestStartStopKey(SettingsFormTestCase):
         self.assertIsInstance(form.submit(), SaveResult)
         self.assertTrue(self.saved()["use_alt_shift_hotkey"])
 
-    def test_mac_disabled_saves_disabled_key(self) -> None:
+    def test_mac_disabled_saves_toggle_off(self) -> None:
         form = self.form()
         form.set_mac_hotkey_enabled(False)
 
         self.assertIsInstance(form.submit(), SaveResult)
-        saved = self.saved()
-        self.assertEqual(saved["start_stop_key"], "DISABLED")
-        self.assertFalse(saved["toggle_start_stop_mac"])
+        self.assertFalse(self.saved()["toggle_start_stop_mac"])
 
 
 class TestTiming(SettingsFormTestCase):

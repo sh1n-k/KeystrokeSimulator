@@ -1,6 +1,7 @@
 from typing import ClassVar
 
 from app.domain.key_codes import KeyCodes
+from app.domain.runtime_toggle import MAC_CHORD_MODIFIERS
 from app.platform.system import (
     IS_MAC,
     IS_WIN,
@@ -12,7 +13,8 @@ from app.platform.system import (
 class KeyUtils(KeyCodes):
     # macOS HID keycodes: (left, right). Prefer physical key state over modifier
     # flags so Option/Shift chords match what the user is actually holding.
-    _MAC_MODIFIER_KEYCODES: ClassVar[dict[str, tuple[int, ...]]] = {
+    MAC_MODIFIER_KEYCODES: ClassVar[dict[str, tuple[int, ...]]] = {
+        "cmd": (55, 54),
         "shift": (56, 60),
         "alt": (58, 61),
         "option": (58, 61),
@@ -41,7 +43,7 @@ class KeyUtils(KeyCodes):
                 else False
             )
         if IS_MAC:
-            codes = KeyUtils._MAC_MODIFIER_KEYCODES.get(key.lower())
+            codes = KeyUtils.MAC_MODIFIER_KEYCODES.get(key.lower())
             if not codes:
                 return False
             key_state = quartz_symbol("CGEventSourceKeyState")
@@ -66,6 +68,15 @@ class KeyUtils(KeyCodes):
             event_source_flags_state = quartz_symbol("CGEventSourceFlagsState")
             return (event_source_flags_state(hid_system_state) & mask) != 0
         return False
+
+    @staticmethod
+    def mac_modifiers_down() -> frozenset[str]:
+        """지금 눌린 macOS 수정키(`MAC_CHORD_MODIFIERS` 이름). 물리 키 상태만 본다."""
+        return frozenset(
+            m
+            for m in MAC_CHORD_MODIFIERS
+            if KeyUtils.mod_key_pressed(m, physical_only=True)
+        )
 
     @staticmethod
     def key_pressed(key_name: str | None, os_name: str | None = None) -> bool:

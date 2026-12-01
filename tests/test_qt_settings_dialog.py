@@ -189,27 +189,36 @@ class TestFields(QtSettingsTestCase):
 
         self.assertEqual(self.saved()["start_stop_key"], "K")
 
-    def test_mac_toggle_disables_key_and_saves_disabled(self) -> None:
+    def test_mac_toggle_disables_trigger_field(self) -> None:
         dialog = self.make(is_windows=False)
+        assert dialog.key_edit is not None
 
         dialog.hotkey_check.setChecked(False)
 
-        self.assertIsNone(dialog.key_edit)
+        self.assertFalse(dialog.key_edit.isEnabled())
         dialog.ok_button.click()
-        self.assertEqual(self.saved()["start_stop_key"], "DISABLED")
         self.assertFalse(self.saved()["toggle_start_stop_mac"])
 
-    def test_mac_has_no_key_field_and_saves_without_key(self) -> None:
-        save_user_settings(UserSettings(start_stop_key="DISABLED"))
+    def test_mac_trigger_field_captures_key_wheel_and_buttons(self) -> None:
         dialog = self.make(is_windows=False)
         dialog.show()
+        edit = dialog.key_edit
+        assert edit is not None
+        self.assertEqual(edit.text(), "⌥⇧")
 
-        self.assertIsNone(dialog.key_edit)
-        self.assertTrue(dialog.hotkey_check.isChecked())
+        QTest.keyClick(edit, Qt.Key.Key_F5)
+        self.assertEqual(dialog.form.settings.mac_start_stop_trigger, "F5")
+        QTest.mouseClick(edit, Qt.MouseButton.MiddleButton)
+        self.assertEqual(dialog.form.settings.mac_start_stop_trigger, "MB_2")
+        QTest.mouseClick(edit, Qt.MouseButton.BackButton)
+        self.assertEqual(dialog.form.settings.mac_start_stop_trigger, "MB_3")
+        QTest.mouseClick(edit, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(edit, Qt.MouseButton.RightButton)
+        self.assertEqual(dialog.form.settings.mac_start_stop_trigger, "MB_3")
+        self.assertEqual(edit.text(), "Mouse button 3")
+
         dialog.ok_button.click()
-
-        self.assertFalse(dialog.isVisible())
-        self.assertTrue(self.saved()["toggle_start_stop_mac"])
+        self.assertEqual(self.saved()["mac_start_stop_trigger"], "MB_3")
 
     def test_windows_requires_key_unless_alt_shift(self) -> None:
         save_user_settings(UserSettings(start_stop_key="DISABLED"))

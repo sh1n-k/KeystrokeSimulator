@@ -1,9 +1,11 @@
-"""보조 창 공용 위젯: 키 한 개를 눌러 지정하는 입력 칸."""
+"""보조 창 공용 위젯: 키 한 개(또는 macOS 시작/중지 트리거)를 눌러 지정하는 입력 칸."""
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 # 대화상자가 처리해야 하는 키(닫기·기본 버튼·포커스 이동)는 칸이 먹지 않는다.
@@ -56,4 +58,64 @@ class KeyCaptureEdit(QLineEdit):
             return
         if name := key_event_name(event):
             self.keyCaptured.emit(name)
+        event.accept()
+
+
+class TriggerCaptureEdit(KeyCaptureEdit):
+    """macOS 시작/중지 칸. 키 하나에 더해 수정키 조합, 휠, 휠 클릭, 추가 버튼을
+    `keyCaptured`로 보낸다(값은 `normalize_mac_start_stop_trigger` 형식).
+    좌·우 클릭은 칸 선택에만 쓴다."""
+
+    # macOS Qt: Key_Control은 Command, Key_Meta는 Control이다.
+    _MODIFIERS: ClassVar[dict[int, str]] = {
+        Qt.Key.Key_Control.value: "CMD",
+        Qt.Key.Key_Meta.value: "CTRL",
+        Qt.Key.Key_Alt.value: "ALT",
+        Qt.Key.Key_Shift.value: "SHIFT",
+    }
+    _BUTTONS: ClassVar[dict[Qt.MouseButton, str]] = {
+        Qt.MouseButton.MiddleButton: "MB_2",
+        Qt.MouseButton.BackButton: "MB_3",
+        Qt.MouseButton.ForwardButton: "MB_4",
+    }
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._chord: set[str] = set()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if modifier := self._MODIFIERS.get(event.key()):
+            self._chord.add(modifier)
+            event.accept()
+            return
+        if self._chord:
+            # 수정키+일반 키 조합은 받지 않는다.
+            self._chord.clear()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        # 수정키를 모두 떼면 그때까지 누른 조합으로 정한다. 하나뿐이면 받는 쪽이 거부한다.
+        if event.key() in self._MODIFIERS and self._chord:
+            if (
+                QGuiApplication.queryKeyboardModifiers()
+                == Qt.KeyboardModifier.NoModifier
+            ):
+                chord, self._chord = self._chord, set()
+                self.keyCaptured.emit("+".join(sorted(chord)))
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if trigger := self._BUTTONS.get(event.button()):
+            self.keyCaptured.emit(trigger)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        if delta := event.angleDelta().y():
+            self.keyCaptured.emit("W_UP" if delta > 0 else "W_DN")
         event.accept()

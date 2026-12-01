@@ -11,7 +11,10 @@ import sys
 from typing import TYPE_CHECKING
 
 from app.domain.run_composition import ComposedRunSession
-from app.domain.runtime_toggle import display_runtime_toggle_trigger
+from app.domain.runtime_toggle import (
+    display_mac_start_stop_trigger,
+    display_runtime_toggle_trigger,
+)
 from app.platform.system import PermissionUtils
 from app.presenters.run_state import RunState
 from app.presenters.run_support import (
@@ -266,8 +269,8 @@ class RunReadinessMixin(RunState):
         }
 
     def start_stop_key(self) -> str:
-        """Option+Shift가 아닌 시작/중지 키. macOS는 Option+Shift 고정이라
-        저장된 키를 쓰지 않는다."""
+        """Windows 리스너가 보는 시작/중지 키. macOS 트리거는
+        `mac_start_stop_trigger`를 CGEventTap이 따로 보므로 여기서는 쓰지 않는다."""
         if platform.system() == "Darwin":
             return "DISABLED"
         return str(self.settings.start_stop_key or "DISABLED")
@@ -275,7 +278,9 @@ class RunReadinessMixin(RunState):
     def hotkey_hint_text(self) -> str:
         key = self.start_stop_key()
         if platform.system() == "Darwin" and self.settings.toggle_start_stop_mac:
-            trigger = txt("Alt + Shift", "Alt + Shift")
+            trigger = display_mac_start_stop_trigger(
+                self.settings.mac_start_stop_trigger
+            )
         elif platform.system() == "Windows" and self.settings.use_alt_shift_hotkey:
             trigger = txt("Alt + Shift", "Alt + Shift")
         elif key == "DISABLED":
@@ -312,7 +317,7 @@ class RunReadinessMixin(RunState):
         """시작 버튼에 붙이는 짧은 단축키 표시. 꺼져 있으면 빈 문자열."""
         settings = self.settings
         if platform.system() == "Darwin" and settings.toggle_start_stop_mac:
-            return "⌥⇧"
+            return display_mac_start_stop_trigger(settings.mac_start_stop_trigger)
         if platform.system() == "Windows" and settings.use_alt_shift_hotkey:
             return "Alt+Shift"
         key = self.start_stop_key()

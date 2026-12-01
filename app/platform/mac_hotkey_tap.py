@@ -1,11 +1,12 @@
-"""macOS CGEventTap hotkeys: consume Option+Shift and optional runtime key.
+"""macOS CGEventTap: 시작/중지·단축키 묶음 트리거를 감지하고 가로챈다.
 
-Runs the tap on a dedicated CFRunLoop thread so detection is independent of the
-UI event loop. Returning None from the tap callback suppresses delivery to the
-focused app (games), fixing observe-only polling "input eaten by game" behavior.
+전용 CFRunLoop 스레드에서 돌아 UI 이벤트 루프와 무관하다. 트리거는 키 하나,
+수정키 조합("ALT+SHIFT"), 휠(W_UP/W_DN), 마우스 버튼(MB_2~MB_4)이다. 대상 앱이
+앞에 있을 때만 발동하고, 그때 트리거 입력은 콜백에서 None을 돌려 앞 앱에 전달하지
+않는다. 앱이 직접 보낸 입력(`SYNTHETIC_EVENT_MARK`)은 보지 않는다.
 
-Requires Accessibility trust to create an active (filter) event tap. Callers
-should fall back to MacKeyPollListener when is_active is False after start().
+탭을 만들려면 손쉬운 사용 권한이 필요하다. start() 뒤 is_active가 False면
+호출자가 MacKeyPollListener로 대신한다.
 """
 
 from __future__ import annotations
@@ -13,18 +14,34 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from loguru import logger
 
+from app.domain.runtime_toggle import (
+    MOUSE_BUTTON_2_TRIGGER,
+    MOUSE_BUTTON_3_TRIGGER,
+    MOUSE_BUTTON_4_TRIGGER,
+    RUNTIME_TOGGLE_SCROLL_GESTURE_SECONDS,
+    WHEEL_DOWN_TRIGGER,
+    WHEEL_UP_TRIGGER,
+    chord_modifiers,
+)
+from app.platform.key_injector import SYNTHETIC_EVENT_MARK
 from app.platform.keys import KeyUtils
 
-EnabledProvider = Callable[[], bool]
-RuntimeKeyProvider = Callable[[], str | None]
+TriggerProvider = Callable[[], str | None]
+ActiveProvider = Callable[[], bool]
 VoidCallback = Callable[[], None]
+InputKind = Literal["key", "button", "wheel"]
+Action = Literal["start", "runtime"]
 
-# HID keycodes: left/right Shift, left/right Option.
-_MOD_KEYCODES = frozenset({56, 60, 58, 61})
+# CGEvent 버튼 번호 → 트리거. 좌(0)·우(1)는 트리거가 될 수 없다.
+_BUTTON_TRIGGERS = {
+    2: MOUSE_BUTTON_2_TRIGGER,
+    3: MOUSE_BUTTON_3_TRIGGER,
+    4: MOUSE_BUTTON_4_TRIGGER,
+}
 
 
 class PostsActions(Protocol):
@@ -37,29 +54,51 @@ def _quartz() -> Any:
     return importlib.import_module("Quartz")
 
 
+def trigger_matches(trigger: str, kind: InputKind, value: int) -> bool:
+    """누름 입력이 트리거와 맞는지. value: 키 코드, 버튼 번호, 휠 세로 이동량."""
+    if trigger in (WHEEL_UP_TRIGGER, WHEEL_DOWN_TRIGGER):
+        return (
+            kind == "wheel"
+            and value != 0
+            and (value > 0) == (trigger == WHEEL_UP_TRIGGER)
+        )
+    if kind == "button":
+        return _BUTTON_TRIGGERS.get(value) == trigger
+    if kind == "key":
+        code = KeyUtils.get_keycode(trigger)
+        return code is not None and int(code) == value
+    return False
+
+
 class MacHotkeyTapListener:
-    """InputListener-compatible CGEventTap for start/stop chord + runtime key."""
+    """InputListener-compatible CGEventTap for start/stop and runtime toggle."""
 
     def __init__(
         self,
         session: PostsActions,
         *,
+        start_stop_trigger: TriggerProvider,
+        runtime_trigger: TriggerProvider,
+        target_active: ActiveProvider,
+        on_start_stop: VoidCallback,
+        on_runtime_toggle: VoidCallback,
         debounce_seconds: float = 0.2,
         runtime_debounce_seconds: float = 0.25,
-        start_stop_enabled: EnabledProvider | None = None,
-        runtime_toggle_enabled: EnabledProvider | None = None,
-        runtime_key_provider: RuntimeKeyProvider | None = None,
-        on_start_stop: VoidCallback | None = None,
-        on_runtime_toggle: VoidCallback | None = None,
     ) -> None:
         self._session = session
-        self._debounce_seconds = max(0.0, float(debounce_seconds))
-        self._runtime_debounce_seconds = max(0.0, float(runtime_debounce_seconds))
-        self._start_stop_enabled = start_stop_enabled
-        self._runtime_toggle_enabled = runtime_toggle_enabled
-        self._runtime_key_provider = runtime_key_provider
-        self._on_start_stop = on_start_stop
-        self._on_runtime_toggle = on_runtime_toggle
+        self._triggers: dict[Action, TriggerProvider] = {
+            "start": start_stop_trigger,
+            "runtime": runtime_trigger,
+        }
+        self._callbacks: dict[Action, VoidCallback] = {
+            "start": on_start_stop,
+            "runtime": on_runtime_toggle,
+        }
+        self._debounce: dict[Action, float] = {
+            "start": max(0.0, float(debounce_seconds)),
+            "runtime": max(0.0, float(runtime_debounce_seconds)),
+        }
+        self._target_active = target_active
 
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -70,14 +109,15 @@ class MacHotkeyTapListener:
         self._source: Any = None
         self._active = False
 
-        self._both_was_down = False
-        self._latched = False
-        # After a chord fires, swallow Option/Shift until both keys are up so the
-        # focused app never sees a half-delivered modifier pair.
-        self._swallow_mods_until_release = False
-        self._last_start_stop_time = 0.0
-        self._last_runtime_time = 0.0
-        self._lock = threading.Lock()
+        # 아래 상태는 탭 스레드만 쓴다(start/stop은 스레드 밖에서 초기화).
+        self._last_fire: dict[Action, float] = {}
+        self._last_wheel: dict[Action, float] = {}
+        self._chord_was_down = False
+        # 조합이 발동하면 조합 수정키를 모두 뗄 때까지 가로채, 앞 앱이 반쪽
+        # 수정키 쌍을 보지 않게 한다.
+        self._swallow_chord = False
+        # 누름을 가로챈 키·버튼. 뗌도 같이 가로챈다.
+        self._swallowed: set[tuple[InputKind, int]] = set()
 
     @property
     def is_active(self) -> bool:
@@ -131,22 +171,28 @@ class MacHotkeyTapListener:
         self._reset_state()
 
     def _reset_state(self) -> None:
-        with self._lock:
-            self._both_was_down = False
-            self._latched = False
-            self._swallow_mods_until_release = False
+        self._chord_was_down = False
+        self._swallow_chord = False
+        self._swallowed.clear()
 
     def _run(self, ready: threading.Event) -> None:
         try:
             quartz = _quartz()
-            mask = (
-                quartz.CGEventMaskBit(quartz.kCGEventFlagsChanged)
-                | quartz.CGEventMaskBit(quartz.kCGEventKeyDown)
-                | quartz.CGEventMaskBit(quartz.kCGEventKeyUp)
-            )
+            mask = 0
+            for type_ in (
+                quartz.kCGEventFlagsChanged,
+                quartz.kCGEventKeyDown,
+                quartz.kCGEventKeyUp,
+                quartz.kCGEventOtherMouseDown,
+                quartz.kCGEventOtherMouseUp,
+                quartz.kCGEventScrollWheel,
+            ):
+                mask |= quartz.CGEventMaskBit(type_)
 
             # Bound method kept on self so the tap does not see a dangling ref.
-            def callback(proxy: object, type_: int, event: object, refcon: object) -> object:
+            def callback(
+                proxy: object, type_: int, event: object, refcon: object
+            ) -> object:
                 return self._handle_event(quartz, proxy, type_, event)
 
             self._callback = callback
@@ -163,7 +209,7 @@ class MacHotkeyTapListener:
             if tap is None:
                 logger.warning(
                     "CGEventTapCreate returned None "
-                    "(Accessibility permission required for Option+Shift consume)"
+                    "(Accessibility permission required to consume hotkeys)"
                 )
                 self._active = False
                 ready.set()
@@ -225,118 +271,95 @@ class MacHotkeyTapListener:
             return event
 
     def _process_event(self, quartz: Any, type_: int, event: object) -> object:
-        now = time.time()
-        keycode = int(
-            quartz.CGEventGetIntegerValueField(event, quartz.kCGKeyboardEventKeycode)
-        )
+        field = quartz.CGEventGetIntegerValueField
+        if int(field(event, quartz.kCGEventSourceUserData)) == SYNTHETIC_EVENT_MARK:
+            return event
+        now = time.monotonic()
+        triggers: dict[Action, str | None] = {
+            action: self._trigger(action) for action in self._triggers
+        }
 
-        option_down = KeyUtils.mod_key_pressed("alt", physical_only=True)
-        shift_down = KeyUtils.mod_key_pressed("shift", physical_only=True)
-        both_down = option_down and shift_down
-
-        start_stop_enabled = self._is_start_stop_enabled()
-        swallow_chord = False
-
-        with self._lock:
-            rising = both_down and not self._both_was_down
-            if not both_down:
-                self._latched = False
-            self._both_was_down = both_down
-
-            if not option_down and not shift_down:
-                self._swallow_mods_until_release = False
-
-            if (
-                start_stop_enabled
-                and self._on_start_stop is not None
-                and rising
-                and not self._latched
-                and now - self._last_start_stop_time >= self._debounce_seconds
-            ):
-                self._last_start_stop_time = now
-                self._latched = True
-                self._swallow_mods_until_release = True
-                self._session.post(self._safe_start_stop)
-
-            # Suppress Option/Shift while chord is held, and after fire until
-            # both keys release, so games do not see the hotkey (cause 1).
-            if (
-                start_stop_enabled
-                and keycode in _MOD_KEYCODES
-                and (both_down or self._swallow_mods_until_release)
-                and type_
-                in (
-                    quartz.kCGEventFlagsChanged,
-                    quartz.kCGEventKeyDown,
-                    quartz.kCGEventKeyUp,
-                )
-            ):
-                swallow_chord = True
-
-        if swallow_chord:
-            return None
-
-        # Runtime toggle: consume matching keyDown when enabled.
-        if type_ == quartz.kCGEventKeyDown and self._on_runtime_toggle is not None:
-            autorepeat = int(
-                quartz.CGEventGetIntegerValueField(
-                    event, quartz.kCGKeyboardEventAutorepeat
-                )
+        if type_ == quartz.kCGEventFlagsChanged:
+            keycode = int(field(event, quartz.kCGKeyboardEventKeycode))
+            return (
+                None if self._chord_swallows(now, triggers["start"], keycode) else event
             )
-            if not autorepeat and self._maybe_fire_runtime(now, keycode):
-                return None
 
+        if type_ in (quartz.kCGEventKeyDown, quartz.kCGEventKeyUp):
+            kind: InputKind = "key"
+            value = int(field(event, quartz.kCGKeyboardEventKeycode))
+            pressed = type_ == quartz.kCGEventKeyDown
+        elif type_ in (quartz.kCGEventOtherMouseDown, quartz.kCGEventOtherMouseUp):
+            kind = "button"
+            value = int(field(event, quartz.kCGMouseEventButtonNumber))
+            pressed = type_ == quartz.kCGEventOtherMouseDown
+        elif type_ == quartz.kCGEventScrollWheel:
+            kind = "wheel"
+            value = int(field(event, quartz.kCGScrollWheelEventDeltaAxis1))
+            pressed = True
+        else:
+            return event
+
+        if not pressed:
+            if (kind, value) in self._swallowed:
+                self._swallowed.discard((kind, value))
+                return None
+            return event
+
+        repeat = kind == "key" and bool(field(event, quartz.kCGKeyboardEventAutorepeat))
+        for action, trigger in triggers.items():
+            if not trigger or not trigger_matches(trigger, kind, value):
+                continue
+            if not self._target_active():
+                return event
+            if kind == "wheel":
+                # 한 번 굴림(관성 포함)에 한 번만: 마지막 휠 입력 뒤 쉬었을 때만 발동.
+                last = self._last_wheel.get(action)
+                self._last_wheel[action] = now
+                if last is None or now - last > RUNTIME_TOGGLE_SCROLL_GESTURE_SECONDS:
+                    self._fire(action, now)
+            else:
+                self._swallowed.add((kind, value))
+                if not repeat:
+                    self._fire(action, now)
+            return None
         return event
 
-    def _is_start_stop_enabled(self) -> bool:
-        if self._start_stop_enabled is None:
-            return True
-        try:
-            return bool(self._start_stop_enabled())
-        except Exception:
-            logger.exception("mac start/stop enabled check failed")
+    def _chord_swallows(self, now: float, trigger: str | None, keycode: int) -> bool:
+        chord = chord_modifiers(trigger)
+        if not chord:
             return False
+        down = KeyUtils.mac_modifiers_down()
+        if not down & chord:
+            self._swallow_chord = False
+        chord_down = down == chord
+        if chord_down and not self._chord_was_down and self._target_active():
+            self._swallow_chord = True
+            self._fire("start", now)
+        self._chord_was_down = chord_down
+        chord_keycodes = {
+            code for m in chord for code in KeyUtils.MAC_MODIFIER_KEYCODES[m.lower()]
+        }
+        return self._swallow_chord and keycode in chord_keycodes
 
-    def _maybe_fire_runtime(self, now: float, keycode: int) -> bool:
-        enabled = True
-        if self._runtime_toggle_enabled is not None:
+    def _trigger(self, action: Action) -> str | None:
+        try:
+            return self._triggers[action]()
+        except Exception:
+            logger.exception(f"mac {action} trigger lookup failed")
+            return None
+
+    def _fire(self, action: Action, now: float) -> None:
+        last = self._last_fire.get(action)
+        if last is not None and now - last < self._debounce[action]:
+            return
+        self._last_fire[action] = now
+        callback = self._callbacks[action]
+
+        def run() -> None:
             try:
-                enabled = bool(self._runtime_toggle_enabled())
+                callback()
             except Exception:
-                logger.exception("mac runtime toggle enabled check failed")
-                enabled = False
-        if not enabled:
-            return False
+                logger.exception(f"mac {action} callback failed")
 
-        runtime_key = (
-            self._runtime_key_provider() if self._runtime_key_provider else None
-        )
-        if not runtime_key:
-            return False
-        expected_code = KeyUtils.get_keycode(runtime_key)
-        if expected_code is None or int(expected_code) != keycode:
-            # Also accept name match via reverse map (case variants).
-            name = KeyUtils.get_key_name_for_keycode(keycode)
-            if not name or name.upper() != str(runtime_key).upper():
-                return False
-
-        with self._lock:
-            if now - self._last_runtime_time < self._runtime_debounce_seconds:
-                return True  # still consume while debouncing
-            self._last_runtime_time = now
-        self._session.post(self._safe_runtime_toggle)
-        return True
-
-    def _safe_start_stop(self) -> None:
-        try:
-            if self._on_start_stop is not None:
-                self._on_start_stop()
-        except Exception:
-            logger.exception("mac start/stop callback failed")
-
-    def _safe_runtime_toggle(self) -> None:
-        try:
-            if self._on_runtime_toggle is not None:
-                self._on_runtime_toggle()
-        except Exception:
-            logger.exception("mac runtime toggle callback failed")
+        self._session.post(run)

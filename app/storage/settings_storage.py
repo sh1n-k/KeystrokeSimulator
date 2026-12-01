@@ -6,6 +6,7 @@ from typing import Any, cast
 from loguru import logger
 
 from app.domain.models import UserSettings
+from app.domain.runtime_toggle import normalize_mac_start_stop_trigger
 from app.storage.json_objects import write_text_atomic
 from app.utils.i18n import normalize_language
 from app.utils.notification_sound_packs import normalize_notification_sound_pack
@@ -47,6 +48,12 @@ def _coerce_settings(raw: dict[str, Any]) -> UserSettings:
             values[name] = normalize_language(value)
         elif name in ("notification_sound_pack", "runtime_toggle_sound_pack"):
             values[name] = normalize_notification_sound_pack(value)
+        elif name == "mac_start_stop_trigger":
+            values[name] = (
+                normalize_mac_start_stop_trigger(value)
+                if isinstance(value, str)
+                else None
+            ) or default
         elif isinstance(default, bool):
             values[name] = _coerce_bool(name, value, default)
         elif isinstance(default, int) or default is None:

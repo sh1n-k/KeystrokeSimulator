@@ -18,6 +18,8 @@ class UserSettings:
     delay_between_loop_min: int = 100
     delay_between_loop_max: int = 150
     toggle_start_stop_mac: bool = True
+    # macOS 시작/중지 트리거. 규칙은 runtime_toggle.normalize_mac_start_stop_trigger.
+    mac_start_stop_trigger: str = "ALT+SHIFT"
     use_alt_shift_hotkey: bool = False
     # Start/stop notification sound pack id (classic | soft_a | soft_b | soft_c)
     notification_sound_pack: str = "classic"

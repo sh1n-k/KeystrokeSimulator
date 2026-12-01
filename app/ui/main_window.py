@@ -44,6 +44,7 @@ from app.presenters.run_support import (
     migrate_legacy_run_profiles,
     process_index_for_pid,
     process_name,
+    selected_process_pid,
 )
 from app.storage.app_state import StateUtils
 from app.storage.modkey_sets_storage import (
@@ -406,6 +407,11 @@ class RunWindow(QMainWindow):
 
     def _on_selection_changed(self, *_args: object) -> None:
         if hasattr(self, "run"):
+            if not self.run.is_running:
+                # macOS 트리거는 대상이 앞에 있을 때만 발동한다(tap 스레드는 UI를 못 읽는다).
+                self.run.input.run_pid = selected_process_pid(
+                    self.process_combo.currentText()
+                )
             QTimer.singleShot(0, self.update_ui)
 
     # ── RunHost ────────────────────────────────────────────────────────

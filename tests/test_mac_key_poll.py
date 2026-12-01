@@ -2,241 +2,98 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from app.platform.keys import KeyUtils
+from app.platform.mac_key_poll import MacKeyPollListener, trigger_pressed
 
 
 class TestMacKeyPollListener(unittest.TestCase):
-    def _make_listener(self, **kwargs):
-        from app.platform.mac_key_poll import MacKeyPollListener
-
+    def setUp(self) -> None:
+        self.posted: list = []
         session = MagicMock()
-        posted: list = []
-        session.post.side_effect = lambda action: posted.append(action)
-        start_stop = MagicMock()
-        runtime = MagicMock()
-        listener = MacKeyPollListener(
+        session.post.side_effect = self.posted.append
+        self.start_stop = MagicMock()
+        self.runtime = MagicMock()
+        self.start_trigger: str | None = "ALT+SHIFT"
+        self.runtime_trigger: str | None = None
+        self.active = True
+        self.listener = MacKeyPollListener(
             session,
+            start_stop_trigger=lambda: self.start_trigger,
+            runtime_trigger=lambda: self.runtime_trigger,
+            target_active=lambda: self.active,
+            on_start_stop=self.start_stop,
+            on_runtime_toggle=self.runtime,
             interval_ms=10,
             hold_seconds=0.015,
-            debounce_seconds=0.2,
-            runtime_debounce_seconds=0.25,
-            start_stop_enabled=kwargs.get("start_stop_enabled", lambda: True),
-            runtime_toggle_enabled=kwargs.get("runtime_toggle_enabled", lambda: False),
-            runtime_key_provider=kwargs.get("runtime_key_provider", lambda: None),
-            on_start_stop=start_stop,
-            on_runtime_toggle=runtime,
         )
-        return listener, session, posted, start_stop, runtime
-
-    def test_requires_hold_duration_before_posting_start_stop(self) -> None:
-        listener, _session, posted, start_stop, _runtime = self._make_listener()
-
-        with (
-            patch(
-                "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
+        self.now = 100.0
+        self.mods: frozenset[str] = frozenset()
+        self.keys: set[str] = set()
+        for target, fake in (
+            (patch("app.platform.mac_key_poll.time.monotonic"), lambda: self.now),
+            (patch.object(KeyUtils, "mac_modifiers_down"), lambda: self.mods),
+            (
+                patch.object(KeyUtils, "key_pressed"),
+                lambda name, *a, **k: name in self.keys,
             ),
-            patch("app.platform.mac_key_poll.KeyUtils.key_pressed", return_value=False),
         ):
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.0):
-                listener._tick()
-            self.assertEqual(posted, [])
+            mock = target.start()
+            mock.side_effect = fake
+            self.addCleanup(target.stop)
 
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.01):
-                listener._tick()
-            self.assertEqual(posted, [])
+    def _ticks(self, *offsets: float) -> tuple[int, int]:
+        for offset in offsets:
+            self.now = 100.0 + offset
+            self.listener._tick()
+        for action in self.posted:
+            action()
+        self.posted.clear()
+        return self.start_stop.call_count, self.runtime.call_count
 
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.02):
-                listener._tick()
+    def test_chord_fires_once_after_hold_while_held(self) -> None:
+        self.mods = frozenset({"ALT", "SHIFT"})
+        self.assertEqual(self._ticks(0.0, 0.01), (0, 0))
+        self.assertEqual(self._ticks(0.02, 0.5, 1.0), (1, 0))
 
-        self.assertEqual(len(posted), 1)
-        posted[0]()
-        start_stop.assert_called_once()
-        self.assertTrue(listener._latched)
+    def test_chord_needs_exact_modifiers(self) -> None:
+        self.mods = frozenset({"ALT", "SHIFT", "CMD"})
+        self.assertEqual(self._ticks(0.0, 0.05), (0, 0))
 
-    def test_disabled_start_stop_never_posts(self) -> None:
-        listener, _session, posted, start_stop, _runtime = self._make_listener(
-            start_stop_enabled=lambda: False
-        )
-        with (
-            patch(
-                "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-            ),
-            patch("app.platform.mac_key_poll.time.time", return_value=100.0),
-        ):
-            listener._tick()
-        with (
-            patch(
-                "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-            ),
-            patch("app.platform.mac_key_poll.time.time", return_value=100.05),
-        ):
-            listener._tick()
-        self.assertEqual(posted, [])
-        start_stop.assert_not_called()
+    def test_release_rearms_after_debounce(self) -> None:
+        self.mods = frozenset({"ALT", "SHIFT"})
+        self._ticks(0.0, 0.02)
+        self.mods = frozenset({"ALT"})
+        self._ticks(0.05)
+        self.mods = frozenset({"ALT", "SHIFT"})
+        self.assertEqual(self._ticks(0.06, 0.08), (1, 0))  # debounce 0.2s
+        self.mods = frozenset()
+        self._ticks(0.3)
+        self.mods = frozenset({"ALT", "SHIFT"})
+        self.assertEqual(self._ticks(0.31, 0.33), (2, 0))
 
-    def test_partial_release_rearms_chord_for_next_press(self) -> None:
-        """Either key up breaks the chord and must allow the next Option+Shift."""
-        listener, _session, posted, start_stop, _runtime = self._make_listener()
+    def test_single_key_trigger(self) -> None:
+        self.start_trigger = "F5"
+        self.keys = {"F5"}
+        self.assertEqual(self._ticks(0.0, 0.02), (1, 0))
 
-        with patch(
-            "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-        ):
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.0):
-                listener._tick()
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.04):
-                listener._tick()
-        self.assertEqual(len(posted), 1)
+    def test_inactive_target_does_not_fire(self) -> None:
+        self.active = False
+        self.mods = frozenset({"ALT", "SHIFT"})
+        self.assertEqual(self._ticks(0.0, 0.02, 0.5), (0, 0))
 
-        def only_option(key: str, **_kwargs: object) -> bool:
-            return key == "alt"
+    def test_runtime_key_fires_on_press(self) -> None:
+        self.start_trigger = None
+        self.runtime_trigger = "Q"
+        self.keys = {"Q"}
+        self.assertEqual(self._ticks(0.0, 0.1), (0, 1))
 
-        with (
-            patch(
-                "app.platform.mac_key_poll.KeyUtils.mod_key_pressed",
-                side_effect=only_option,
-            ),
-            patch("app.platform.mac_key_poll.time.time", return_value=100.5),
-        ):
-            listener._tick()
-        self.assertFalse(listener._latched)
-
-        with patch(
-            "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-        ):
-            with patch("app.platform.mac_key_poll.time.time", return_value=101.0):
-                listener._tick()
-            with patch("app.platform.mac_key_poll.time.time", return_value=101.04):
-                listener._tick()
-        self.assertEqual(len(posted), 2)
-        posted[0]()
-        posted[1]()
-        self.assertEqual(start_stop.call_count, 2)
-
-    def test_uses_physical_only_mod_query(self) -> None:
-        listener, _session, posted, start_stop, _runtime = self._make_listener()
-        calls: list[tuple] = []
-
-        def track(key: str, **kwargs: object) -> bool:
-            calls.append((key, kwargs.get("physical_only")))
-            return True
-
-        with (
-            patch(
-                "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", side_effect=track
-            ),
-            patch("app.platform.mac_key_poll.time.time", return_value=100.0),
-        ):
-            listener._tick()
-        self.assertEqual(calls[0], ("alt", True))
-        self.assertEqual(calls[1], ("shift", True))
-
-    def test_full_release_rearms_for_next_chord(self) -> None:
-        listener, _session, posted, start_stop, _runtime = self._make_listener()
-
-        with patch(
-            "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-        ):
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.0):
-                listener._tick()
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.04):
-                listener._tick()
-
-        with (
-            patch(
-                "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=False
-            ),
-            patch("app.platform.mac_key_poll.time.time", return_value=100.5),
-        ):
-            listener._tick()
-        self.assertFalse(listener._latched)
-
-        with patch(
-            "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-        ):
-            with patch("app.platform.mac_key_poll.time.time", return_value=101.0):
-                listener._tick()
-            with patch("app.platform.mac_key_poll.time.time", return_value=101.04):
-                listener._tick()
-
-        self.assertEqual(len(posted), 2)
-        posted[0]()
-        posted[1]()
-        self.assertEqual(start_stop.call_count, 2)
-
-    def test_debounce_blocks_rapid_rearm(self) -> None:
-        listener, _session, posted, start_stop, _runtime = self._make_listener()
-
-        with patch(
-            "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-        ):
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.0):
-                listener._tick()
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.04):
-                listener._tick()
-
-        with (
-            patch(
-                "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=False
-            ),
-            patch("app.platform.mac_key_poll.time.time", return_value=100.05),
-        ):
-            listener._tick()
-
-        # Re-arm attempt still inside 0.2s debounce from first fire at 100.04.
-        with patch(
-            "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-        ):
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.10):
-                listener._tick()
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.20):
-                listener._tick()
-        self.assertEqual(len(posted), 1)
-
-        with patch(
-            "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-        ):
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.30):
-                listener._tick()
-            with patch("app.platform.mac_key_poll.time.time", return_value=100.34):
-                listener._tick()
-        self.assertEqual(len(posted), 2)
-        posted[0]()
-        posted[1]()
-        self.assertEqual(start_stop.call_count, 2)
-
-    def test_does_not_flood_queue_while_chord_held(self) -> None:
-        """Regression: continuous samples must not enqueue every poll tick."""
-        listener, _session, posted, start_stop, _runtime = self._make_listener()
-
-        with patch(
-            "app.platform.mac_key_poll.KeyUtils.mod_key_pressed", return_value=True
-        ):
-            t = 100.0
-            for _ in range(40):
-                with patch("app.platform.mac_key_poll.time.time", return_value=t):
-                    listener._tick()
-                t += 0.015
-
-        # One fire after hold, then latched: no further posts while still held.
-        self.assertEqual(len(posted), 1)
-        posted[0]()
-        start_stop.assert_called_once()
+    def test_mouse_trigger_is_not_detected(self) -> None:
+        self.assertFalse(trigger_pressed("W_UP"))
+        self.assertFalse(trigger_pressed(None))
 
     def test_listener_stop_joins_thread(self) -> None:
-        from app.platform.mac_key_poll import MacKeyPollListener
-
-        session = MagicMock()
-        session.post = MagicMock()
-        listener = MacKeyPollListener(
-            session,
-            interval_ms=50,
-            start_stop_enabled=lambda: False,
-            on_start_stop=lambda: None,
-        )
-        listener.start()
-        self.assertIsNotNone(listener._thread)
-        self.assertTrue(listener._thread.is_alive())
-        listener.stop()
-        self.assertIsNone(listener._thread)
+        self.listener.start()
+        self.listener.stop()
+        self.assertIsNone(self.listener._thread)
 
 
 class TestMacModKeyPressed(unittest.TestCase):
@@ -281,4 +138,4 @@ class TestMacModKeyPressed(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

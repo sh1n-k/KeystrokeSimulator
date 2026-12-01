@@ -86,6 +86,7 @@ def _make_app_stub(run_profiles=None) -> RunController:
         (),
         {
             "toggle_start_stop_mac": False,
+            "mac_start_stop_trigger": "ALT+SHIFT",
             "use_alt_shift_hotkey": False,
             "start_stop_key": "DISABLED",
             "runtime_toggle_sound_enabled": True,
@@ -533,14 +534,15 @@ class TestToggleAndStopSimulation(unittest.TestCase):
     @patch("app.presenters.run_input.MacHotkeyTapListener")
     @patch("app.presenters.run_input.mouse_listener")
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
-    def test_mac_start_listens_for_mouse_runtime_toggle_and_stop_releases_it(
+    def test_mac_start_leaves_mouse_runtime_toggle_to_tap(
         self, _mock_system, mock_mouse_listener, mock_mac_tap, _mock_poll, mock_load, mock_proc
     ):
+        """macOS 휠·마우스 버튼 단축키 묶음은 pynput이 아니라 이미 걸린 tap이 받는다."""
         app = _make_app_stub()
         app.settings.toggle_start_stop_mac = True
         mock_mac_tap.return_value.is_active = True
         mock_proc.return_value = MagicMock()
-        # 앱을 켤 때 Option+Shift tap이 걸려 ctrl_check_active가 켜진다.
+        # 앱을 켤 때 시작/중지 tap이 걸려 ctrl_check_active가 켜진다.
         RunInputController.setup_event_handlers(app.input)
         self.assertTrue(app.input.ctrl_check_active)
         self.assertEqual(mock_mouse_listener.call_count, 0)
@@ -563,15 +565,10 @@ class TestToggleAndStopSimulation(unittest.TestCase):
         )
 
         self.assertTrue(RunController.start_simulation(app))
-
-        listener = mock_mouse_listener.return_value
-        self.assertIs(app.input.runtime_toggle_mouse_listener, listener)
-        listener.start.assert_called_once()
-
         RunController.stop_simulation(app)
 
-        self.assertIsNone(app.input.runtime_toggle_mouse_listener)
-        app.router.remove.assert_called_once_with(listener)
+        mock_mouse_listener.assert_not_called()
+        mock_mac_tap.assert_called_once()
 
 
 
@@ -841,7 +838,7 @@ class TestEventHandlerSetup(unittest.TestCase):
     @patch("app.presenters.run_input.MacHotkeyTapListener")
     @patch("app.presenters.run_input.mouse_listener")
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
-    def test_setup_event_handlers_keeps_mac_tap_and_runtime_mouse_listener(
+    def test_setup_event_handlers_uses_mac_tap_for_runtime_mouse_trigger(
         self, _mock_system, mock_mouse_listener, mock_mac_tap, mock_mac_poll
     ):
         app = _make_app_stub()
@@ -857,8 +854,7 @@ class TestEventHandlerSetup(unittest.TestCase):
         self.assertTrue(app.input.ctrl_check_active)
         mock_mac_tap.assert_called_once()
         mock_mac_poll.assert_not_called()
-        mock_mouse_listener.assert_called_once()
-        mock_mouse_listener.return_value.start.assert_called_once()
+        mock_mouse_listener.assert_not_called()
 
     @patch("app.presenters.run_input.MacKeyPollListener")
     @patch("app.presenters.run_input.MacHotkeyTapListener")
@@ -1037,32 +1033,41 @@ class TestMigrateLegacyRunProfiles(unittest.TestCase):
 
 
 
-class TestMacRuntimeTogglePollProvider(unittest.TestCase):
+class TestMacTapProviders(unittest.TestCase):
     """tap/poll 스레드에서 불리므로 host(UI 위젯)를 읽으면 안 된다."""
 
-    def _app(self) -> RunController:
+    @patch("app.presenters.run_input.MacHotkeyTapListener")
+    @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
+    def _providers(self, _system, mock_tap):
+        mock_tap.return_value.is_active = True
         app = _make_app_stub()
         app.host.selection.side_effect = AssertionError("UI read off main thread")
+        app.settings.toggle_start_stop_mac = True
+        app.settings.mac_start_stop_trigger = "CMD+SHIFT"
         app.runtime_toggle_enabled = True
-        app.runtime_toggle_key = "F1"
+        app.runtime_toggle_key = MOUSE_BUTTON_3_TRIGGER
         app.is_running = True
         app.input.run_pid = 1234
-        return app
+        RunInputController.setup_event_handlers(app.input)
+        return app, mock_tap.call_args.kwargs
 
-    @patch("app.presenters.run_controller.ProcessUtils.is_process_active")
-    def test_uses_pid_captured_at_start(self, mock_active):
-        mock_active.return_value = True
-        app = self._app()
+    @patch("app.presenters.run_controller.ProcessUtils.is_process_active", return_value=True)
+    def test_target_active_uses_cached_pid(self, mock_active):
+        _app, kwargs = self._providers()
 
-        self.assertTrue(app.input._mac_runtime_toggle_enabled_for_poll())
+        self.assertTrue(kwargs["target_active"]())
         mock_active.assert_called_once_with(1234)
 
-    @patch(
-        "app.presenters.run_controller.ProcessUtils.is_process_active",
-        return_value=False,
-    )
-    def test_inactive_target_disables_toggle(self, _mock_active):
-        self.assertFalse(self._app().input._mac_runtime_toggle_enabled_for_poll())
+    @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
+    def test_triggers_follow_settings_and_run_state(self, _system):
+        app, kwargs = self._providers()
+
+        self.assertEqual(kwargs["start_stop_trigger"](), "CMD+SHIFT")
+        self.assertEqual(kwargs["runtime_trigger"](), MOUSE_BUTTON_3_TRIGGER)
+        app.is_running = False
+        self.assertIsNone(kwargs["runtime_trigger"]())
+        app.settings.toggle_start_stop_mac = False
+        self.assertIsNone(kwargs["start_stop_trigger"]())
 
 
 class TestSaveStateKeepsMissingTarget(unittest.TestCase):
@@ -1147,8 +1152,8 @@ class TestFollowRestartedTarget(unittest.TestCase):
         )
 
 
-class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
-    """macOS는 Option+Shift 고정이다. 저장된 시작/중지 키는 쓰지 않는다."""
+class TestMacStartStopTrigger(unittest.TestCase):
+    """macOS 시작/중지는 `mac_start_stop_trigger`를 쓴다. Windows용 시작/중지 키는 쓰지 않는다."""
 
     def _app(self, key: str, *, mac_hotkey: bool) -> RunController:
         app = _make_app_stub()
@@ -1191,6 +1196,9 @@ class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
 
         app.settings.toggle_start_stop_mac = True
         self.assertEqual(RunController.hotkey_short(app), "⌥⇧")
+        app.settings.mac_start_stop_trigger = "MB_2"
+        self.assertEqual(RunController.hotkey_short(app), "Wheel click")
+        self.assertIn("Wheel click", RunController.hotkey_hint_text(app))
 
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
     def test_mac_ignores_saved_keyboard_key(self, _system):

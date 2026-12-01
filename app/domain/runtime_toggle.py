@@ -5,6 +5,7 @@ from typing import Protocol
 from app.utils.i18n import txt
 from app.domain.models import EventModel, ProfileModel
 from app.domain.key_codes import KeyCodes
+from app.domain.validation import start_stop_key_valid
 
 
 WHEEL_UP_TRIGGER = "W_UP"
@@ -21,14 +22,73 @@ MOUSE_TRIGGER_TOKENS = (
 MOUSE_LEFT_CLICK = "M_LEFT"
 MOUSE_RIGHT_CLICK = "M_RIGHT"
 MOUSE_MIDDLE_CLICK = "M_MIDDLE"
+# macOS 시작/중지 트리거: 키 하나, 수정키 조합("ALT+SHIFT"), 아래 마우스 입력.
+# 좌·우 클릭(버튼 0·1)은 받지 않는다.
+MOUSE_BUTTON_2_TRIGGER = "MB_2"
+MAC_START_STOP_MOUSE_TRIGGERS = (
+    WHEEL_UP_TRIGGER,
+    WHEEL_DOWN_TRIGGER,
+    MOUSE_BUTTON_2_TRIGGER,
+    MOUSE_BUTTON_3_TRIGGER,
+    MOUSE_BUTTON_4_TRIGGER,
+)
+MAC_CHORD_MODIFIERS = ("CMD", "CTRL", "ALT", "SHIFT")
+_MAC_MODIFIER_KEY_NAMES = {
+    "CMD": "Command",
+    "CTRL": "Control",
+    "ALT": "Option",
+    "SHIFT": "Shift",
+}
+_MAC_MODIFIER_SYMBOLS = {"CMD": "⌘", "CTRL": "⌃", "ALT": "⌥", "SHIFT": "⇧"}
 RUNTIME_TOGGLE_DEBOUNCE_SECONDS = 0.25
 RUNTIME_TOGGLE_SCROLL_GESTURE_SECONDS = 0.75
 
 
 class StartStopSettings(Protocol):
     toggle_start_stop_mac: bool
+    mac_start_stop_trigger: str
     use_alt_shift_hotkey: bool
     start_stop_key: str
+
+
+def chord_modifiers(trigger: str | None) -> frozenset[str]:
+    """수정키 조합 트리거("ALT+SHIFT")의 수정키들. 조합이 아니면 빈 집합."""
+    if not trigger or "+" not in trigger or len(trigger) == 1:
+        return frozenset()
+    return frozenset(trigger.split("+"))
+
+
+def normalize_mac_start_stop_trigger(value: str | None) -> str | None:
+    """macOS 시작/중지 트리거 저장값. 받을 수 없는 값이면 None.
+
+    수정키 조합은 두 개 이상이고 `MAC_CHORD_MODIFIERS` 순서로 적는다.
+    """
+    raw = (value or "").strip().upper()
+    if raw in MAC_START_STOP_MOUSE_TRIGGERS:
+        return raw
+    if "+" in raw and len(raw) > 1:
+        parts = raw.split("+")
+        mods = set(parts)
+        if len(mods) == len(parts) >= 2 and mods <= set(MAC_CHORD_MODIFIERS):
+            return "+".join(m for m in MAC_CHORD_MODIFIERS if m in mods)
+        return None
+    return raw if start_stop_key_valid(raw) else None
+
+
+def display_mac_start_stop_trigger(trigger: str | None) -> str:
+    """시작/중지 트리거 표시. 버튼에도 붙으므로 짧게 쓴다."""
+    if mods := chord_modifiers(trigger):
+        return "".join(
+            _MAC_MODIFIER_SYMBOLS[m] for m in MAC_CHORD_MODIFIERS if m in mods
+        )
+    labels = {
+        WHEEL_UP_TRIGGER: txt("Wheel ↑", "휠 ↑"),
+        WHEEL_DOWN_TRIGGER: txt("Wheel ↓", "휠 ↓"),
+        MOUSE_BUTTON_2_TRIGGER: txt("Wheel click", "휠 클릭"),
+        MOUSE_BUTTON_3_TRIGGER: txt("Mouse button 3", "마우스 버튼 3"),
+        MOUSE_BUTTON_4_TRIGGER: txt("Mouse button 4", "마우스 버튼 4"),
+    }
+    return labels.get(trigger or "", trigger or "")
 
 
 _RUNTIME_TOGGLE_CAPTURE_ALIASES = {
@@ -229,16 +289,26 @@ def active_runtime_toggle_events(events: Iterable[EventModel]) -> list[EventMode
     return [evt for evt in events if evt.use_event]
 
 
-def _resolve_start_stop_trigger(
+def resolve_start_stop_trigger(
     settings: StartStopSettings | None, os_name: str | None = None
 ) -> str | None:
+    """켜져 있는 시작/중지 트리거. 키는 `KeyCodes` 이름, macOS 수정키 조합과
+    마우스 입력은 저장값 그대로, Windows Alt+Shift는 "ALT_SHIFT_WIN"."""
     if settings is None:
         return None
 
     os_name = os_name or platform.system()
     if os_name == "Darwin":
-        # macOS는 Option+Shift 고정이다. 저장된 키는 쓰지 않는다.
-        return "ALT_SHIFT_MAC" if settings.toggle_start_stop_mac else None
+        if not settings.toggle_start_stop_mac:
+            return None
+        trigger = normalize_mac_start_stop_trigger(settings.mac_start_stop_trigger)
+        if (
+            not trigger
+            or chord_modifiers(trigger)
+            or trigger in MAC_START_STOP_MOUSE_TRIGGERS
+        ):
+            return trigger
+        return normalize_runtime_toggle_trigger(trigger, os_name=os_name)
     if os_name == "Windows" and settings.use_alt_shift_hotkey:
         return "ALT_SHIFT_WIN"
 
@@ -308,8 +378,11 @@ def collect_runtime_toggle_validation_errors(
     if not trigger:
         return errors
 
-    start_stop_trigger = _resolve_start_stop_trigger(settings, os_name=os_name)
-    if start_stop_trigger == "ALT_SHIFT_MAC" and trigger in {"Option", "Shift"}:
+    start_stop_trigger = resolve_start_stop_trigger(settings, os_name=os_name)
+    chord_keys = {
+        _MAC_MODIFIER_KEY_NAMES[m] for m in chord_modifiers(start_stop_trigger)
+    }
+    if trigger in chord_keys:
         errors.append(
             txt(
                 "On/off hotkey conflicts with Start/Stop: {trigger}",

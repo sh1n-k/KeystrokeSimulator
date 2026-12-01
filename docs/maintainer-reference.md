@@ -52,7 +52,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/platform/key_injector.py` | `KeySimulator`: OS 키 입력 주입(Windows `SendInput`, macOS Quartz `CGEventPost`). macOS는 이벤트 키의 마우스 값(`M_LEFT`·`M_RIGHT`·`M_MIDDLE`·`MB_3`·`MB_4`·`W_UP`·`W_DN`, `mouse_codes`)도 같은 press/release로 현재 커서 위치에 보내고, 주입하는 모든 CGEvent의 `kCGEventSourceUserData`에 `SYNTHETIC_EVENT_MARK`를 넣는다(이벤트 탭이 앱 입력을 거르는 계약) |
 | `app/platform/system.py` | 모니터·프로세스·macOS 권한·App Nap·Windows AppUserModelID(작업 표시줄 아이콘) 등 OS 서비스 |
 | `app/platform/global_input.py` | pynput 전역 키보드·마우스 리스너 생성과 Alt·Shift 키 값(`run_input`용) |
-| `app/platform/mac_hotkey_tap.py`, `app/platform/mac_key_poll.py` | macOS 전역 단축키 CGEventTap과 폴링 폴백 |
+| `app/platform/mac_hotkey_tap.py`, `app/platform/mac_key_poll.py` | macOS 시작/중지·단축키 묶음 트리거(키·수정키 조합·휠·마우스 버튼) CGEventTap과 폴링 폴백. macOS에서는 pynput 리스너를 쓰지 않는다 |
 | `app/storage/app_state.py` | `app_state.json`(최근 선택·창 위치) 읽기·쓰기 |
 | `app/presenters/workspace_model.py` | `WorkspaceModel`: 아래 기반 클래스를 합친 작업 공간 상태와 동작. UI는 이 클래스와 `WorkspaceError`(`workspace_state`)·`BulkAction`(`workspace_events`)을 쓴다 |
 | `app/presenters/workspace_state.py` | `WorkspaceState`: 공통 상태, `WorkspaceView`·`WorkspaceError`, 실행 중 편집 정책(`guard_running`), 되돌리기, 자동 저장(`_changed`·`_save`) |
@@ -146,7 +146,8 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 - 다중 선택 조건 표는 선택이 `BULK_MATRIX_MAX_EVENTS`(5)개 이하면 조건×이벤트 행렬(칸을 누르면 그 이벤트만 켜짐 → 꺼짐 → 없음, 칸마다 되돌리기 한 단계), 넘으면 켜짐·꺼짐·없음 개수 요약 표로 바뀐다. 이벤트마다 값이 다르거나 빠진 조건 이름은 warn 색으로 칠한다. 색은 `style.status_colors`(켜짐 ready, 꺼짐 error)를 쓴다.
 - 키나 화면이 빠진 불완전한 이벤트도 저장하고 배지로 표시한다. 실행 시 로드 단계에서 걸러진다.
 - 메인(실행) 창은 Esc로 닫지 않는다. 보조 창은 Esc로 닫는다.
-- macOS 시작/중지는 Option+Shift 고정이고 켜고 끄기만 있다. 설정 창에 키 칸이 없고, 저장된 `start_stop_key`(키·휠)는 리스너·안내·단축키 묶음 충돌 검사에 쓰지 않는다(`RunController.start_stop_key`, `_resolve_start_stop_trigger`). 끌 때 `start_stop_key`를 `DISABLED`로 쓰는 저장 형식은 Windows와 같게 유지한다.
+- macOS 시작/중지 트리거는 설정 창에서 직접 눌러 고른다(`UserSettings.mac_start_stop_trigger`, 기본 `ALT+SHIFT`). 키 하나, 수정키 2개 이상 조합(`CMD`·`CTRL`·`ALT`·`SHIFT`, 좌우 구분·Fn 없음, 수정키+일반 키 조합 없음), 휠 위/아래, 휠 클릭(`MB_2`)·추가 버튼(`MB_3`·`MB_4`)만 받고 좌·우 클릭은 받지 않는다. 규칙은 `normalize_mac_start_stop_trigger` 하나가 저장·입력·불러오기에 공통으로 쓴다. `toggle_start_stop_mac`은 켜고 끄기만 하고, Windows용 `start_stop_key`는 macOS에서 쓰지 않는다.
+- macOS 시작/중지·단축키 묶음 트리거는 실행 대상 앱이 앞에 있을 때만 발동하고, 그때 트리거 입력은 앞 앱에 전달하지 않는다(가로채기). 다른 앱이 앞에 있으면 그대로 전달하므로 트리거로 중지하려면 대상 앱으로 돌아오거나 중지 버튼을 쓴다. 대상 pid는 실행 전에는 선택한 대상, 실행 중에는 실행 대상이다(`RunInputController.run_pid`). 앱이 보낸 입력(`SYNTHETIC_EVENT_MARK`)은 트리거로 보지 않는다. 손쉬운 사용 권한이 없어 폴링으로 돌아가면 가로채지 못하고 마우스 트리거는 감지하지 않는다.
 
 ## 실행 대상 프로세스
 
