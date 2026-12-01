@@ -26,6 +26,11 @@ class UserSettings:
     runtime_toggle_sound_enabled: bool = True
 
 
+# 게이지 칸 수 허용 범위. 범위 밖이면 실행에 로드하지 않는다.
+MIN_GAUGE_CELLS = 2
+MAX_GAUGE_CELLS = 100
+
+
 @dataclass(frozen=True)
 class GaugeCondition:
     """게이지 칸 수 조건. 비어 있는 항목은 보지 않고, 모든 항목을 AND로 묶는다.
@@ -114,7 +119,8 @@ class EventModel:
         if (self.match_mode or "pixel") == "region":
             return self.held_screenshot is not None
         if self.is_gauge() and (
-            self.gauge_end_position is None or int(self.gauge_cells or 0) < 2
+            self.gauge_end_position is None
+            or not MIN_GAUGE_CELLS <= int(self.gauge_cells or 0) <= MAX_GAUGE_CELLS
         ):
             return False
         return self.ref_pixel_value is not None and len(self.ref_pixel_value) >= 3

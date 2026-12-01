@@ -760,12 +760,18 @@ class EventDetailPanel(QScrollArea):
         table.setRowCount(0)
         table.setRowCount(len(rows))
         for row, (name, cond, cells) in enumerate(rows):
-            item = QTableWidgetItem(name if cells is not None else f"{name} ⚠")
-            item.setToolTip(
-                name
-                if cells is not None
-                else txt("Not a gauge in this profile", "이 프로필에 없는 게이지")
-            )
+            if cells is None:
+                problem = txt("Not a gauge in this profile", "이 프로필에 없는 게이지")
+            elif max(cond.min_cells or 0, cond.max_cells or 0) > cells:
+                problem = txt(
+                    "The range exceeds the gauge's {n} cells",
+                    "범위가 게이지 칸 수({n})를 넘습니다",
+                    n=cells,
+                )
+            else:
+                problem = ""
+            item = QTableWidgetItem(f"{name} ⚠" if problem else name)
+            item.setToolTip(problem or name)
             table.setItem(row, 0, item)
             table.setCellWidget(row, 1, self._gauge_range_widget(name, cond, cells))
             table.setCellWidget(row, 2, self._gauge_drop_combo(name, cond))
@@ -794,10 +800,12 @@ class EventDetailPanel(QScrollArea):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(2)
         spins: list[QSpinBox] = []
+        limit = cells if cells is not None else MAX_GAUGE_CELLS
         for value in (cond.min_cells, cond.max_cells):
             spin = QSpinBox()
             spin.setObjectName("gauge_range")
-            spin.setRange(-1, cells if cells is not None else MAX_GAUGE_CELLS)
+            # 칸 수를 줄여 범위를 넘은 저장값도 잘라내지 않고 그대로 보인다.
+            spin.setRange(-1, max(limit, value or 0))
             spin.setSpecialValueText("—")
             spin.setKeyboardTracking(False)
             spin.setValue(-1 if value is None else value)

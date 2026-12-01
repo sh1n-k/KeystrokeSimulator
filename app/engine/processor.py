@@ -952,13 +952,13 @@ class KeystrokeProcessor:
 
     def _commit_gauge_readings(self, now: float) -> None:
         pending, self._gauge_pending = self._gauge_pending, {}
-        if not pending:
-            return
         gauges = {
             evt["name"]: evt
             for evt in self.event_data_list
             if evt.get("mode") == "gauge"
         }
+        if not gauges:
+            return
         for name, value in pending.items():
             evt = gauges.get(name)
             if evt is None:

@@ -640,7 +640,8 @@ class WorkspaceModel:
             if action == "use":
                 event.use_event = bool(value)
             elif action == "toggle":
-                event.runtime_toggle_member = bool(value)
+                # 게이지는 상태 전용이라 단축키 묶음에 넣지 않는다.
+                event.runtime_toggle_member = bool(value) and not event.is_gauge()
             elif event.execute_action:
                 event.group_id = (
                     value.strip() or None if isinstance(value, str) else None
@@ -930,6 +931,7 @@ class WorkspaceModel:
         self._event_changed()
 
     def set_event_toggle_member(self, event: EventModel, value: bool) -> None:
+        value = value and not event.is_gauge()
         if bool(event.runtime_toggle_member) == value:
             return
         event.runtime_toggle_member = value

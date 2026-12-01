@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from app.domain.capture_geometry import CaptureResult
-from app.domain.gauge import MIN_GAUGE_CELLS
+from app.domain.gauge import MAX_GAUGE_CELLS, MIN_GAUGE_CELLS
 from app.domain.models import EventModel
 from app.domain.profile_events import event_has_screen
 from app.domain.validation import MIN_REGION_SIZE, region_limits
@@ -58,12 +58,13 @@ def gauge_issues(event: EventModel) -> list[str]:
         )
     if event.gauge_end_position is None:
         issues.append(txt("Set the last cell.", "마지막 칸을 지정하세요."))
-    if int(event.gauge_cells or 0) < MIN_GAUGE_CELLS:
+    if not MIN_GAUGE_CELLS <= int(event.gauge_cells or 0) <= MAX_GAUGE_CELLS:
         issues.append(
             txt(
-                "A gauge needs at least {n} cells.",
-                "게이지는 {n}칸 이상이어야 합니다.",
-                n=MIN_GAUGE_CELLS,
+                "A gauge needs {lo}–{hi} cells.",
+                "게이지는 {lo}~{hi}칸이어야 합니다.",
+                lo=MIN_GAUGE_CELLS,
+                hi=MAX_GAUGE_CELLS,
             )
         )
     return issues

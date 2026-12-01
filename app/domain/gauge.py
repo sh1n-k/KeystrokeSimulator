@@ -8,11 +8,16 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from app.domain.models import EventModel, GaugeCondition, Position
+from app.domain.models import (
+    MAX_GAUGE_CELLS,
+    MIN_GAUGE_CELLS,
+    EventModel,
+    GaugeCondition,
+    Position,
+)
 from app.utils.i18n import txt
 
-MIN_GAUGE_CELLS = 2
-MAX_GAUGE_CELLS = 100
+__all__ = ["MAX_GAUGE_CELLS", "MIN_GAUGE_CELLS"]
 GAUGE_DROP_WINDOW_MIN_MS = 100
 GAUGE_DROP_WINDOW_MAX_MS = 10_000
 

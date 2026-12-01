@@ -416,6 +416,15 @@ class TestEditing(WorkspaceWindowCase):
         saved = next(e for e in self.saved() if e.event_name == "loose")
         self.assertEqual(saved.gauge_conditions, loose.gauge_conditions)
 
+        # 칸 수를 줄여 범위를 넘은 저장값은 잘리지 않고 경고와 함께 보인다.
+        self.ws.model.set_gauge_cells(hp, 3)
+        self.ws.tree.select([hp])
+        self.ws.tree.select([loose])
+        lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
+        self.assertEqual(hi.value(), 4)
+        self.assertEqual(table.item(0, 0).text(), "HP ⚠")
+        self.assertEqual(loose.gauge_conditions["HP"].max_cells, 4)
+
         table.cellWidget(0, 3).click()
         self.assertEqual(loose.gauge_conditions, {})
 

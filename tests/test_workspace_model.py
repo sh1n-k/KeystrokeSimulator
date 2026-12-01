@@ -1177,6 +1177,15 @@ class TestGauge(ModelCase):
 
         self.assertEqual(model.gauge_condition_rows(potion), [("Gone", GaugeCondition(max_cells=3), None)])
 
+    def test_gauges_never_join_the_hotkey_set(self):
+        model = self.make([gauge(), rule("A")])
+        hp, a = model.profile.event_list
+
+        model.bulk("toggle", True, [hp, a])
+        model.set_event_toggle_member(hp, True)
+
+        self.assertEqual((hp.runtime_toggle_member, a.runtime_toggle_member), (False, True))
+
     def test_apply_target_skips_gauges(self):
         model = self.make([captured("S"), gauge()])
         s, hp = model.profile.event_list

@@ -232,6 +232,14 @@ class TestGaugeEmit(unittest.TestCase):
             [[("HP", 7, 10), ("MP", None, 5)], [("HP", 6, 10), ("MP", None, 5)]],
         )
 
+    def test_unread_gauge_is_still_reported_as_unknown(self):
+        # 화면 밖이라 캡처 그룹에서 빠진 게이지도 실행 창에 '?'로 보인다.
+        received = []
+        proc = _processor([_gauge_model()])
+        proc._on_gauge_values = received.append
+        proc._commit_gauge_readings(0.0)
+        self.assertEqual(received, [[("HP", None, 10)]])
+
     def test_failed_cycle_discards_pending_readings(self):
         proc = _processor([_gauge_model()])
         proc._gauge_pending = {"HP": 4}

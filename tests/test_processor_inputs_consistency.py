@@ -121,6 +121,18 @@ def _cases() -> dict[str, tuple[EventModel, bool]]:
             ),
             True,
         ),
+        "gauge_too_many_cells": (
+            EventModel(
+                event_name="g9",
+                execute_action=False,
+                match_mode="gauge",
+                ref_pixel_value=(1, 2, 3),
+                gauge_end_position=(120, 30),
+                gauge_cells=1_000_000_000,
+                **screen,
+            ),
+            False,
+        ),
         "gauge_missing_end": (
             EventModel(
                 event_name="g0",
