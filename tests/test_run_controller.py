@@ -15,6 +15,7 @@ from app.domain.runtime_toggle import (
 )
 from app.platform.keys import KeyUtils
 from app.presenters.run_controller import RunController
+from app.presenters.run_input import RunInputController
 from app.presenters.run_support import (
     RunSelection,
     match_process_index,
@@ -75,10 +76,10 @@ def _make_app_stub(run_profiles=None) -> RunController:
         app.run_profile_names = MagicMock(return_value=list(run_profiles))
     app.terminate_event = MagicMock()
     app.save_state = MagicMock()
-    app._target_process_is_active = MagicMock(return_value=True)
+    app.target_process_is_active = MagicMock(return_value=True)
     app.toggle_start_stop = MagicMock()
     app.toggle_runtime_event_group = MagicMock()
-    app.setup_event_handlers = MagicMock()
+    app.input.setup_event_handlers = MagicMock()
     app.settings = type(
         "SettingsStub",
         (),
@@ -181,7 +182,7 @@ class TestStartSimulation(unittest.TestCase):
         app.sound_player.play_start_sound.assert_called_once()
         mock_processor.start.assert_called_once()
         mock_get_modkey_set.assert_called_once_with("Combat", app.modkey_sets_path)
-        self.assertEqual(app._run_pid, 1234)
+        self.assertEqual(app.input.run_pid, 1234)
         self.assertEqual(
             mock_processor_cls.call_args.args[3], mock_get_modkey_set.return_value
         )
@@ -327,7 +328,7 @@ class TestStartSimulation(unittest.TestCase):
         app = _make_app_stub()
         app.selected_process.set("Dummy Process (1234)")
         app.selected_profile.set("Quick")
-        app.ctrl_check_active = True
+        app.input.ctrl_check_active = True
         app.settings.toggle_start_stop_mac = True
         profile = ProfileModel(
             name="Quick",
@@ -341,7 +342,7 @@ class TestStartSimulation(unittest.TestCase):
         result = RunController.start_simulation(app)
 
         self.assertTrue(result)
-        app.setup_event_handlers.assert_not_called()
+        app.input.setup_event_handlers.assert_not_called()
 
     @patch("app.presenters.run_controller.load_profile", side_effect=RuntimeError("boom"))
     def test_start_simulation_returns_false_on_profile_load_error(
@@ -514,12 +515,12 @@ class TestToggleAndStopSimulation(unittest.TestCase):
     ):
         app = _make_app_stub()
         app.keystroke_processor = MagicMock()
-        app.ctrl_check_active = True
+        app.input.ctrl_check_active = True
         app.settings.toggle_start_stop_mac = True
 
         RunController.stop_simulation(app)
 
-        app.setup_event_handlers.assert_not_called()
+        app.input.setup_event_handlers.assert_not_called()
 
     @patch("app.presenters.run_controller.KeystrokeProcessor")
     @patch("app.presenters.run_controller.load_profile")
@@ -535,8 +536,8 @@ class TestToggleAndStopSimulation(unittest.TestCase):
         mock_mac_tap.return_value.is_active = True
         mock_proc.return_value = MagicMock()
         # 앱을 켤 때 Option+Shift tap이 걸려 ctrl_check_active가 켜진다.
-        RunController.setup_event_handlers(app)
-        self.assertTrue(app.ctrl_check_active)
+        RunInputController.setup_event_handlers(app.input)
+        self.assertTrue(app.input.ctrl_check_active)
         self.assertEqual(mock_mouse_listener.call_count, 0)
 
         app.selected_process.set("Game (1234)")
@@ -559,12 +560,12 @@ class TestToggleAndStopSimulation(unittest.TestCase):
         self.assertTrue(RunController.start_simulation(app))
 
         listener = mock_mouse_listener.return_value
-        self.assertIs(app.runtime_toggle_mouse_listener, listener)
+        self.assertIs(app.input.runtime_toggle_mouse_listener, listener)
         listener.start.assert_called_once()
 
         RunController.stop_simulation(app)
 
-        self.assertIsNone(app.runtime_toggle_mouse_listener)
+        self.assertIsNone(app.input.runtime_toggle_mouse_listener)
         app.router.remove.assert_called_once_with(listener)
 
 
@@ -760,7 +761,7 @@ class TestReadiness(unittest.TestCase):
         self.assertTrue(RunController.start_simulation(app))
 
         self.assertEqual(mock_processor_cls.call_args.args[1], "Game (5000)")
-        self.assertEqual(app._run_pid, 5000)
+        self.assertEqual(app.input.run_pid, 5000)
 
     def test_start_simulation_stops_when_refresh_clears_process(self):
         app = _make_app_stub(run_profiles=["Quick"])
@@ -782,14 +783,14 @@ class TestEventHandlerSetup(unittest.TestCase):
         app.runtime_toggle_enabled = True
         app.settings.toggle_start_stop_mac = True
         app.settings.start_stop_key = "`"
-        app.start_stop_mouse_listener = None
+        app.input.start_stop_mouse_listener = None
         tap = MagicMock()
         tap.is_active = True
         mock_mac_tap.return_value = tap
 
-        RunController.setup_event_handlers(app)
+        RunInputController.setup_event_handlers(app.input)
 
-        self.assertTrue(app.ctrl_check_active)
+        self.assertTrue(app.input.ctrl_check_active)
         mock_mac_tap.assert_called_once()
         tap.start.assert_called_once()
         app.router.add.assert_called()
@@ -810,9 +811,9 @@ class TestEventHandlerSetup(unittest.TestCase):
         mock_mac_tap.return_value = tap
         mock_mac_poll.return_value = MagicMock()
 
-        RunController.setup_event_handlers(app)
+        RunInputController.setup_event_handlers(app.input)
 
-        self.assertTrue(app.ctrl_check_active)
+        self.assertTrue(app.input.ctrl_check_active)
         tap.start.assert_called_once()
         tap.stop.assert_called_once()
         mock_mac_poll.assert_called_once()
@@ -826,7 +827,7 @@ class TestEventHandlerSetup(unittest.TestCase):
         app.runtime_toggle_enabled = True
         app.runtime_toggle_key = WHEEL_UP_TRIGGER
 
-        RunController.setup_event_handlers(app)
+        RunInputController.setup_event_handlers(app.input)
 
         self.assertEqual(mock_mouse_listener.call_count, 1)
         mock_mouse_listener.return_value.start.assert_called_once()
@@ -846,9 +847,9 @@ class TestEventHandlerSetup(unittest.TestCase):
         tap.is_active = True
         mock_mac_tap.return_value = tap
 
-        RunController.setup_event_handlers(app)
+        RunInputController.setup_event_handlers(app.input)
 
-        self.assertTrue(app.ctrl_check_active)
+        self.assertTrue(app.input.ctrl_check_active)
         mock_mac_tap.assert_called_once()
         mock_mac_poll.assert_not_called()
         mock_mouse_listener.assert_called_once()
@@ -869,9 +870,9 @@ class TestEventHandlerSetup(unittest.TestCase):
         tap.is_active = True
         mock_mac_tap.return_value = tap
 
-        RunController.setup_event_handlers(app)
+        RunInputController.setup_event_handlers(app.input)
 
-        self.assertTrue(app.ctrl_check_active)
+        self.assertTrue(app.input.ctrl_check_active)
         mock_mac_tap.assert_called_once()
         mock_mac_poll.assert_not_called()
         mock_keyboard_listener.assert_not_called()
@@ -904,10 +905,10 @@ class TestRuntimeToggleMouseHandlers(unittest.TestCase):
         app.runtime_toggle_enabled = True
         app.runtime_toggle_key = WHEEL_UP_TRIGGER
 
-        RunController.on_runtime_toggle_mouse_scroll(app, 0, 0, 0, 1)
+        app.input.on_runtime_toggle_mouse_scroll(0, 0, 0, 1)
 
         app.toggle_runtime_event_group.assert_called_once()
-        self.assertEqual(app.last_runtime_toggle_time, 100.0)
+        self.assertEqual(app.input.last_runtime_toggle_time, 100.0)
 
     @patch("app.presenters.run_input.time.time", return_value=100.0)
     def test_runtime_toggle_mouse_click_toggles_button_3(self, _mock_time):
@@ -917,16 +918,10 @@ class TestRuntimeToggleMouseHandlers(unittest.TestCase):
         app.runtime_toggle_key = MOUSE_BUTTON_3_TRIGGER
         button = type("ButtonStub", (), {"name": "x1"})()
 
-        RunController.on_runtime_toggle_mouse_click(
-            app,
-            0,
-            0,
-            button,
-            True,
-        )
+        app.input.on_runtime_toggle_mouse_click(0, 0, button, True)
 
         app.toggle_runtime_event_group.assert_called_once()
-        self.assertEqual(app.last_runtime_toggle_time, 100.0)
+        self.assertEqual(app.input.last_runtime_toggle_time, 100.0)
 
     @patch("app.presenters.run_input.time.time", return_value=100.1)
     def test_runtime_toggle_mouse_scroll_respects_debounce(self, _mock_time):
@@ -934,9 +929,9 @@ class TestRuntimeToggleMouseHandlers(unittest.TestCase):
         app.is_running = True
         app.runtime_toggle_enabled = True
         app.runtime_toggle_key = WHEEL_DOWN_TRIGGER
-        app.last_runtime_toggle_time = 100.0
+        app.input.last_runtime_toggle_time = 100.0
 
-        RunController.on_runtime_toggle_mouse_scroll(app, 0, 0, 0, -1)
+        app.input.on_runtime_toggle_mouse_scroll(0, 0, 0, -1)
 
         app.toggle_runtime_event_group.assert_not_called()
 
@@ -946,9 +941,9 @@ class TestRuntimeToggleMouseHandlers(unittest.TestCase):
         app.is_running = True
         app.runtime_toggle_enabled = True
         app.runtime_toggle_key = WHEEL_UP_TRIGGER
-        app.latest_runtime_scroll_time = 100.0
+        app.input.latest_runtime_scroll_time = 100.0
 
-        RunController.on_runtime_toggle_mouse_scroll(app, 0, 0, 0, 1)
+        app.input.on_runtime_toggle_mouse_scroll(0, 0, 0, 1)
 
         app.toggle_runtime_event_group.assert_not_called()
 
@@ -970,10 +965,10 @@ class TestRuntimeToggleKeyHandling(unittest.TestCase):
         app.settings.start_stop_key = "DISABLED"
         key = type("KeyStub", (), {"vk": KeyUtils.get_keycode("Q"), "char": "ㅂ"})()
 
-        RunController.on_key_press(app, key)
+        app.input.on_key_press(key)
 
         app.toggle_runtime_event_group.assert_called_once()
-        self.assertEqual(app.last_runtime_toggle_time, 100.0)
+        self.assertEqual(app.input.last_runtime_toggle_time, 100.0)
 
 
 class TestRunProfileNames(unittest.TestCase):
@@ -1046,7 +1041,7 @@ class TestMacRuntimeTogglePollProvider(unittest.TestCase):
         app.runtime_toggle_enabled = True
         app.runtime_toggle_key = "F1"
         app.is_running = True
-        app._run_pid = 1234
+        app.input.run_pid = 1234
         return app
 
     @patch("app.presenters.run_controller.ProcessUtils.is_process_active")
@@ -1054,7 +1049,7 @@ class TestMacRuntimeTogglePollProvider(unittest.TestCase):
         mock_active.return_value = True
         app = self._app()
 
-        self.assertTrue(app._mac_runtime_toggle_enabled_for_poll())
+        self.assertTrue(app.input._mac_runtime_toggle_enabled_for_poll())
         mock_active.assert_called_once_with(1234)
 
     @patch(
@@ -1062,7 +1057,7 @@ class TestMacRuntimeTogglePollProvider(unittest.TestCase):
         return_value=False,
     )
     def test_inactive_target_disables_toggle(self, _mock_active):
-        self.assertFalse(self._app()._mac_runtime_toggle_enabled_for_poll())
+        self.assertFalse(self._app().input._mac_runtime_toggle_enabled_for_poll())
 
 
 class TestSaveStateKeepsMissingTarget(unittest.TestCase):
@@ -1081,7 +1076,7 @@ class TestFollowRestartedTarget(unittest.TestCase):
         app = _make_app_stub()
         app.is_running = True
         app.keystroke_processor = MagicMock(pid=pid)
-        app._run_pid = pid
+        app.input.run_pid = pid
         app.selected_process.set(f"Game ({pid})")
         return app
 
@@ -1094,7 +1089,7 @@ class TestFollowRestartedTarget(unittest.TestCase):
         RunController.follow_restarted_target(app, 4321)
 
         self.assertEqual(app.keystroke_processor.pid, 5000)
-        self.assertEqual(app._run_pid, 5000)
+        self.assertEqual(app.input.run_pid, 5000)
 
     def test_keeps_waiting_when_app_has_not_returned(self):
         app = self._running_app()
@@ -1103,7 +1098,7 @@ class TestFollowRestartedTarget(unittest.TestCase):
         RunController.follow_restarted_target(app, 4321)
 
         self.assertEqual(app.keystroke_processor.pid, 4321)
-        self.assertEqual(app._run_pid, 4321)
+        self.assertEqual(app.input.run_pid, 4321)
 
     def test_ignores_report_when_stopped_or_stale(self):
         app = self._running_app()
@@ -1165,7 +1160,9 @@ class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
     ):
         mac_tap.return_value = MagicMock(is_active=True)
         for key, mac_hotkey in (("W_UP", True), ("W_DN", False), ("`", False)):
-            RunController.setup_event_handlers(self._app(key, mac_hotkey=mac_hotkey))
+            RunInputController.setup_event_handlers(
+                self._app(key, mac_hotkey=mac_hotkey).input
+            )
 
         keyboard_listener.assert_not_called()
         mouse_listener.assert_not_called()
@@ -1173,7 +1170,9 @@ class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
     @patch("app.presenters.run_input.mouse_listener")
     @patch("app.presenters.run_controller.platform.system", return_value="Windows")
     def test_windows_still_uses_wheel_key(self, _system, mouse_listener):
-        RunController.setup_event_handlers(self._app("W_UP", mac_hotkey=False))
+        RunInputController.setup_event_handlers(
+            self._app("W_UP", mac_hotkey=False).input
+        )
 
         mouse_listener.assert_called_once()
 
@@ -1183,7 +1182,7 @@ class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
 
         self.assertEqual(RunController.hotkey_short(app), "")
         self.assertIn("disabled", RunController.hotkey_hint_text(app))
-        self.assertFalse(RunController.should_toggle_start_stop(app, "W_UP"))
+        self.assertFalse(app.input.should_toggle_start_stop("W_UP"))
 
         app.settings.toggle_start_stop_mac = True
         self.assertEqual(RunController.hotkey_short(app), "⌥⇧")
@@ -1192,13 +1191,13 @@ class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
     def test_mac_ignores_saved_keyboard_key(self, _system):
         app = self._app("`", mac_hotkey=False)
 
-        self.assertFalse(RunController.should_toggle_start_stop(app, "`"))
+        self.assertFalse(app.input.should_toggle_start_stop("`"))
 
     @patch("app.presenters.run_controller.platform.system", return_value="Windows")
     def test_windows_keeps_saved_key(self, _system):
         app = self._app("`", mac_hotkey=False)
 
-        self.assertTrue(RunController.should_toggle_start_stop(app, "`"))
+        self.assertTrue(app.input.should_toggle_start_stop("`"))
         self.assertEqual(RunController.hotkey_short(app), "`")
         app.settings.start_stop_key = "W_UP"
         self.assertEqual(RunController.hotkey_short(app), "wheel ↑")
@@ -1208,9 +1207,9 @@ class TestMacStartStopIsOptionShiftOnly(unittest.TestCase):
     def test_mac_wheel_does_not_toggle(self, _system, _active):
         app = self._app("W_UP", mac_hotkey=True)
         app.selected_process.set("Game (4321)")
-        app.latest_scroll_time = None
+        app.input.latest_scroll_time = None
 
-        RunController.on_mouse_scroll(app, 0, 0, 0, 1)
+        app.input.on_mouse_scroll(0, 0, 0, 1)
 
         app.toggle_start_stop.assert_not_called()
 

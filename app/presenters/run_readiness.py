@@ -265,7 +265,7 @@ class RunReadinessMixin(RunState):
             "tone": "ready",
         }
 
-    def _start_stop_key(self) -> str:
+    def start_stop_key(self) -> str:
         """Option+Shift가 아닌 시작/중지 키. macOS는 Option+Shift 고정이라
         저장된 키를 쓰지 않는다."""
         if platform.system() == "Darwin":
@@ -273,7 +273,7 @@ class RunReadinessMixin(RunState):
         return str(self.settings.start_stop_key or "DISABLED")
 
     def hotkey_hint_text(self) -> str:
-        key = self._start_stop_key()
+        key = self.start_stop_key()
         if platform.system() == "Darwin" and self.settings.toggle_start_stop_mac:
             trigger = txt("Alt + Shift", "Alt + Shift")
         elif platform.system() == "Windows" and self.settings.use_alt_shift_hotkey:
@@ -315,7 +315,7 @@ class RunReadinessMixin(RunState):
             return "⌥⇧"
         if platform.system() == "Windows" and settings.use_alt_shift_hotkey:
             return "Alt+Shift"
-        key = self._start_stop_key()
+        key = self.start_stop_key()
         if key == "DISABLED":
             return ""
         wheel = {"W_UP": txt("wheel ↑", "휠 ↑"), "W_DN": txt("wheel ↓", "휠 ↓")}

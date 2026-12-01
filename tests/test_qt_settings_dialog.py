@@ -291,22 +291,22 @@ class TestFields(QtSettingsTestCase):
 
 class TestWithRunWindow(QtSettingsTestCase):
     def test_run_window_tools_entry_round_trip(self) -> None:
-        from app.presenters.run_controller import RunController
+        from app.presenters.run_input import RunInputController
         from app.ui.main_window import RunWindow
 
         patches = [
             patch("app.ui.main_window.ProcessCollector.get", return_value=[]),
             patch("app.ui.main_window.SoundPlayer", MagicMock),
-            patch.object(RunController, "setup_event_handlers"),
-            patch.object(RunController, "unbind_events"),
+            patch.object(RunInputController, "setup_event_handlers"),
+            patch.object(RunInputController, "unbind_events"),
         ]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
         window = RunWindow()
         self.addCleanup(window.deleteLater)
-        unbind = RunController.unbind_events
-        setup = RunController.setup_event_handlers
+        unbind = RunInputController.unbind_events
+        setup = RunInputController.setup_event_handlers
         assert isinstance(unbind, MagicMock) and isinstance(setup, MagicMock)
         setup.reset_mock()
 

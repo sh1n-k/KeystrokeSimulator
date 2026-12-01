@@ -1,17 +1,19 @@
 """실행 창 전역 입력 처리. UI 툴킷과 무관하다.
 
 OS 키보드·마우스 listener 연결, 시작/중지·단축키 묶음 트리거 판정, macOS
-CGEventTap과 폴링 폴백을 맡는다. `RunController`가 상속한다.
+CGEventTap과 폴링 폴백을 맡는다. `RunController`가 `input`으로 하나 갖고,
+실행 상태 조회와 토글은 `RunInputOwner`로만 한다.
 """
 
 from __future__ import annotations
 
 import platform
 import time
-from typing import TYPE_CHECKING, cast
+from typing import Protocol, cast
 
 from loguru import logger
 
+from app.domain.models import UserSettings
 from app.domain.runtime_toggle import (
     MOUSE_BUTTON_3_TRIGGER,
     MOUSE_BUTTON_4_TRIGGER,
@@ -31,12 +33,10 @@ from app.platform.global_input import (
     keyboard_listener,
     mouse_listener,
 )
-from app.platform.input_router import InputListener
+from app.platform.input_router import InputListener, InputRouter
 from app.platform.mac_hotkey_tap import MacHotkeyTapListener
 from app.platform.mac_key_poll import MacKeyPollListener
 from app.platform.system import ProcessUtils
-from app.presenters.run_state import RunState
-from app.presenters.run_support import selected_process_pid
 
 # macOS Option+Shift: prefer CGEventTap (consume + CFRunLoop); poll is fallback.
 MAC_POLL_INTERVAL_MS = 10
@@ -45,12 +45,41 @@ MAC_ALT_SHIFT_DEBOUNCE_SECONDS = 0.2
 MAC_ALT_SHIFT_HOLD_SECONDS = 0.015
 
 
-class RunInputMixin(RunState):
-    if TYPE_CHECKING:
-        def toggle_start_stop(self) -> None: ...
-        def toggle_runtime_event_group(self) -> bool: ...
-        def _start_stop_key(self) -> str: ...
-        def _target_process_is_active(self) -> bool: ...
+class RunInputOwner(Protocol):
+    """입력 처리가 실행 쪽에서 읽고 부르는 것. `RunController`가 구현한다."""
+
+    @property
+    def settings(self) -> UserSettings: ...
+    @property
+    def is_running(self) -> bool: ...
+    @property
+    def runtime_toggle_enabled(self) -> bool: ...
+    @property
+    def runtime_toggle_key(self) -> str | None: ...
+    def start_stop_key(self) -> str: ...
+    def target_process_is_active(self) -> bool: ...
+    def toggle_start_stop(self) -> None: ...
+    def toggle_runtime_event_group(self) -> bool: ...
+
+
+class RunInputController:
+    def __init__(self, router: InputRouter, owner: RunInputOwner) -> None:
+        self.router = router
+        self._owner = owner
+        self.keyboard_listener: InputListener | None = None
+        self.start_stop_mouse_listener: InputListener | None = None
+        self.runtime_toggle_mouse_listener: InputListener | None = None
+        self.alt_pressed = False
+        self.shift_pressed = False
+        self.last_alt_shift_toggle_time = 0.0
+        self.ctrl_check_active = False
+        self._mac_hotkey_tap_listener: MacHotkeyTapListener | None = None
+        self._mac_key_poll_listener: MacKeyPollListener | None = None
+        self.latest_scroll_time: float | None = None
+        self.last_runtime_toggle_time = 0.0
+        self.latest_runtime_scroll_time: float | None = None
+        # 실행 중 대상 pid. macOS tap/poll 스레드가 UI를 읽지 않도록 시작 때 잡는다.
+        self.run_pid: int | None = None
 
     # ── global input listeners ─────────────────────────────────────────
 
@@ -59,19 +88,19 @@ class RunInputMixin(RunState):
         self.router.start()
 
         runtime_toggle_trigger = normalize_runtime_toggle_trigger(
-            self.runtime_toggle_key
+            self._owner.runtime_toggle_key
         )
         use_mac_hotkeys = platform.system() == "Darwin" and (
-            self.settings.toggle_start_stop_mac
+            self._owner.settings.toggle_start_stop_mac
             or (
-                self.runtime_toggle_enabled
+                self._owner.runtime_toggle_enabled
                 and is_keyboard_runtime_toggle_trigger(runtime_toggle_trigger)
             )
         )
         if use_mac_hotkeys:
             self._start_mac_hotkeys()
 
-        key = self._start_stop_key()
+        key = self._owner.start_stop_key()
         if key.startswith("W_"):
             self.start_stop_mouse_listener = cast(
                 InputListener,
@@ -83,14 +112,17 @@ class RunInputMixin(RunState):
             )
             self.router.add(self.start_stop_mouse_listener)
 
-        self._start_runtime_toggle_mouse_listener()
+        self.start_runtime_toggle_mouse_listener()
 
         should_listen_keyboard = (
             (
-                self.runtime_toggle_enabled
+                self._owner.runtime_toggle_enabled
                 and is_keyboard_runtime_toggle_trigger(runtime_toggle_trigger)
             )
-            or (platform.system() == "Windows" and self.settings.use_alt_shift_hotkey)
+            or (
+                platform.system() == "Windows"
+                and self._owner.settings.use_alt_shift_hotkey
+            )
             or (key != "DISABLED" and not key.startswith("W_"))
         )
         if should_listen_keyboard and not use_mac_hotkeys:
@@ -107,11 +139,11 @@ class RunInputMixin(RunState):
             )
             self.router.add(self.keyboard_listener)
 
-    def _start_runtime_toggle_mouse_listener(self) -> None:
+    def start_runtime_toggle_mouse_listener(self) -> None:
         """휠·마우스 버튼 단축키 묶음 트리거를 듣는다. 키보드 트리거는 다른 리스너가 맡는다."""
-        self._stop_runtime_toggle_mouse_listener()
-        trigger = normalize_runtime_toggle_trigger(self.runtime_toggle_key)
-        if not self.runtime_toggle_enabled or not (
+        self.stop_runtime_toggle_mouse_listener()
+        trigger = normalize_runtime_toggle_trigger(self._owner.runtime_toggle_key)
+        if not self._owner.runtime_toggle_enabled or not (
             is_wheel_runtime_toggle_trigger(trigger)
             or is_mouse_button_runtime_toggle_trigger(trigger)
         ):
@@ -129,7 +161,7 @@ class RunInputMixin(RunState):
         )
         self.router.add(self.runtime_toggle_mouse_listener)
 
-    def _stop_runtime_toggle_mouse_listener(self) -> None:
+    def stop_runtime_toggle_mouse_listener(self) -> None:
         listener = self.runtime_toggle_mouse_listener
         self.runtime_toggle_mouse_listener = None
         if listener is not None:
@@ -153,23 +185,23 @@ class RunInputMixin(RunState):
             self.shift_pressed = True
         if (
             platform.system() == "Windows"
-            and self.settings.use_alt_shift_hotkey
+            and self._owner.settings.use_alt_shift_hotkey
             and now - self.last_alt_shift_toggle_time >= 0.2
             and self.alt_pressed
             and self.shift_pressed
         ):
             self.last_alt_shift_toggle_time = now
-            self.toggle_start_stop()
+            self._owner.toggle_start_stop()
             return
 
         key_str = normalize_runtime_toggle_listener_key(key)
         if self.should_toggle_runtime_group(key_str, now):
             self.last_runtime_toggle_time = now
-            self.toggle_runtime_event_group()
+            self._owner.toggle_runtime_event_group()
             return
 
         if self.should_toggle_start_stop(key_str):
-            self.toggle_start_stop()
+            self._owner.toggle_start_stop()
 
     def on_key_release(self, key: object) -> None:
         if key in ALT_KEYS:
@@ -181,23 +213,26 @@ class RunInputMixin(RunState):
         return (
             bool(key_str)
             and not (
-                platform.system() == "Windows" and self.settings.use_alt_shift_hotkey
+                platform.system() == "Windows"
+                and self._owner.settings.use_alt_shift_hotkey
             )
-            and self._start_stop_key() not in {"DISABLED", "W_UP", "W_DN"}
-            and key_str == self._start_stop_key().upper()
+            and self._owner.start_stop_key() not in {"DISABLED", "W_UP", "W_DN"}
+            and key_str == self._owner.start_stop_key().upper()
         )
 
     def should_toggle_runtime_group(self, key_str: str, current_time: float) -> bool:
-        runtime_trigger = normalize_runtime_toggle_trigger(self.runtime_toggle_key)
+        runtime_trigger = normalize_runtime_toggle_trigger(
+            self._owner.runtime_toggle_key
+        )
         return (
-            self.runtime_toggle_enabled
-            and self.is_running
+            self._owner.runtime_toggle_enabled
+            and self._owner.is_running
             and bool(runtime_trigger)
             and is_keyboard_runtime_toggle_trigger(runtime_trigger)
             and key_str == runtime_trigger.upper()
             and current_time - self.last_runtime_toggle_time
             >= RUNTIME_TOGGLE_DEBOUNCE_SECONDS
-            and self._target_process_is_active()
+            and self._owner.target_process_is_active()
         )
 
     def _start_mac_hotkeys(self) -> None:
@@ -250,20 +285,20 @@ class RunInputMixin(RunState):
         self.router.add(listener)
 
     def _mac_start_stop_enabled_for_poll(self) -> bool:
-        return bool(self.settings.toggle_start_stop_mac)
+        return bool(self._owner.settings.toggle_start_stop_mac)
 
     def _mac_runtime_toggle_enabled_for_poll(self) -> bool:
         """tap/poll 스레드에서 불린다. host(UI)를 읽지 않는다."""
-        if not self.runtime_toggle_enabled or not self.is_running:
+        if not self._owner.runtime_toggle_enabled or not self._owner.is_running:
             return False
-        if not ProcessUtils.is_process_active(self._run_pid):
+        if not ProcessUtils.is_process_active(self.run_pid):
             return False
-        return is_keyboard_runtime_toggle_trigger(self.runtime_toggle_key)
+        return is_keyboard_runtime_toggle_trigger(self._owner.runtime_toggle_key)
 
     def _mac_runtime_key_for_poll(self) -> str | None:
-        if not self.runtime_toggle_enabled:
+        if not self._owner.runtime_toggle_enabled:
             return None
-        trigger = normalize_runtime_toggle_trigger(self.runtime_toggle_key)
+        trigger = normalize_runtime_toggle_trigger(self._owner.runtime_toggle_key)
         if not is_keyboard_runtime_toggle_trigger(trigger):
             return None
         return trigger
@@ -273,43 +308,40 @@ class RunInputMixin(RunState):
         if not self.ctrl_check_active:
             return
         self.last_alt_shift_toggle_time = time.time()
-        self.toggle_start_stop()
+        self._owner.toggle_start_stop()
 
     def on_mac_runtime_toggle_chord(self) -> None:
         """Main-thread: runtime toggle key accepted by bg poller."""
         if not self.ctrl_check_active:
             return
         self.last_runtime_toggle_time = time.time()
-        self.toggle_runtime_event_group()
+        self._owner.toggle_runtime_event_group()
 
     def on_mouse_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
-        pid = selected_process_pid(self.host.selection().process)
-        if pid is None or not ProcessUtils.is_process_active(pid):
+        if not self._owner.target_process_is_active():
             return
 
         curr_time = time.time()
         if self.latest_scroll_time and curr_time - self.latest_scroll_time <= 0.75:
             return
 
-        key = self._start_stop_key()
+        key = self._owner.start_stop_key()
         if (key == "W_UP" and dy > 0) or (key == "W_DN" and dy < 0):
-            self.toggle_start_stop()
+            self._owner.toggle_start_stop()
         self.latest_scroll_time = curr_time
 
     def _runtime_toggle_trigger_ready(self, current_time: float) -> bool:
         return (
-            self.runtime_toggle_enabled
-            and self.is_running
-            and bool(normalize_runtime_toggle_trigger(self.runtime_toggle_key))
+            self._owner.runtime_toggle_enabled
+            and self._owner.is_running
+            and bool(normalize_runtime_toggle_trigger(self._owner.runtime_toggle_key))
             and current_time - self.last_runtime_toggle_time
             >= RUNTIME_TOGGLE_DEBOUNCE_SECONDS
-            and self._target_process_is_active()
+            and self._owner.target_process_is_active()
         )
 
-    def on_runtime_toggle_mouse_scroll(
-        self, x: int, y: int, dx: int, dy: int
-    ) -> None:
-        trigger = normalize_runtime_toggle_trigger(self.runtime_toggle_key)
+    def on_runtime_toggle_mouse_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+        trigger = normalize_runtime_toggle_trigger(self._owner.runtime_toggle_key)
         curr_time = time.time()
         if not self._runtime_toggle_trigger_ready(curr_time):
             return
@@ -324,7 +356,7 @@ class RunInputMixin(RunState):
         ):
             self.latest_runtime_scroll_time = curr_time
             self.last_runtime_toggle_time = curr_time
-            self.toggle_runtime_event_group()
+            self._owner.toggle_runtime_event_group()
 
     def on_runtime_toggle_mouse_click(
         self, x: int, y: int, button: object, pressed: bool
@@ -332,7 +364,7 @@ class RunInputMixin(RunState):
         if not pressed:
             return
 
-        trigger = normalize_runtime_toggle_trigger(self.runtime_toggle_key)
+        trigger = normalize_runtime_toggle_trigger(self._owner.runtime_toggle_key)
         curr_time = time.time()
         if not self._runtime_toggle_trigger_ready(curr_time):
             return
@@ -347,4 +379,4 @@ class RunInputMixin(RunState):
 
         if button_trigger == trigger:
             self.last_runtime_toggle_time = curr_time
-            self.toggle_runtime_event_group()
+            self._owner.toggle_runtime_event_group()

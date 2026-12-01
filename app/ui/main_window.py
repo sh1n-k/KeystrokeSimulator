@@ -456,10 +456,10 @@ class RunWindow(QMainWindow):
                 retranslate()
 
     def setup_event_handlers(self) -> None:
-        self.run.setup_event_handlers()
+        self.run.input.setup_event_handlers()
 
     def unbind_events(self) -> None:
-        self.run.unbind_events()
+        self.run.input.unbind_events()
 
     @property
     def settings(self) -> UserSettings:

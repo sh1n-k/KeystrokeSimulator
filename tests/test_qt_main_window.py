@@ -11,6 +11,7 @@ from tests.qt_support import qt_app
 
 from app.domain.models import ProfileModel
 from app.presenters.run_controller import RunController
+from app.presenters.run_input import RunInputController
 from app.storage.profile_storage import save_profile
 from app.storage.run_sets_storage import (
     CURRENT_RUN_SET_ID,
@@ -57,8 +58,8 @@ class TestRunWindow(unittest.TestCase):
         patches = [
             patch("app.ui.main_window.ProcessCollector.get", return_value=PROCS),
             patch("app.ui.main_window.SoundPlayer", MagicMock),
-            patch.object(RunController, "setup_event_handlers"),
-            patch.object(RunController, "unbind_events"),
+            patch.object(RunInputController, "setup_event_handlers"),
+            patch.object(RunInputController, "unbind_events"),
         ]
         for p in patches:
             p.start()

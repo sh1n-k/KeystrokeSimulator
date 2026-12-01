@@ -1,14 +1,15 @@
 """실행 창의 상태와 동작. UI 툴킷과 무관하다.
 
 고른 대상·실행·수정키 세트로 준비 상태를 판정하고, 시작/중지와 단축키 묶음
-켜고 끄기, 전역 입력 리스너 구성을 맡는다. 화면 갱신·HUD 닫기·창 위치는
-`RunHost`가 맡는다.
+켜고 끄기를 맡는다. 전역 입력 리스너는 `input`(`RunInputController`)이,
+화면 갱신·HUD 닫기·창 위치는 `RunHost`가 맡는다.
 """
 
 from __future__ import annotations
 
 import json
 import platform
+from functools import cached_property
 from pathlib import Path
 
 from loguru import logger
@@ -21,7 +22,7 @@ from app.domain.runtime_toggle import (
 )
 from app.engine.processor import GaugeReading, KeystrokeProcessor
 from app.platform.system import ProcessUtils
-from app.presenters.run_input import RunInputMixin
+from app.presenters.run_input import RunInputController
 from app.presenters.run_readiness import RunReadinessMixin
 from app.presenters.run_support import (
     gauge_readings_text,
@@ -49,7 +50,11 @@ from app.storage.settings_storage import (
 from app.utils.i18n import normalize_language, set_language, txt
 
 
-class RunController(RunReadinessMixin, RunInputMixin):
+class RunController(RunReadinessMixin):
+    @cached_property
+    def input(self) -> RunInputController:
+        return RunInputController(self.router, self)
+
     # ── settings and selection ─────────────────────────────────────────
 
     def load_settings(self) -> None:
@@ -77,7 +82,7 @@ class RunController(RunReadinessMixin, RunInputMixin):
             return [n for n in get_run_set(set_id, self.run_sets_path) if n in available]
         return [sel.profile] if sel.profile else []
 
-    def _target_process_is_active(self) -> bool:
+    def target_process_is_active(self) -> bool:
         return ProcessUtils.is_process_active(
             selected_process_pid(self.host.selection().process)
         )
@@ -208,7 +213,7 @@ class RunController(RunReadinessMixin, RunInputMixin):
         self.runtime_toggle_key = None
         self.runtime_toggle_active = False
         self.runtime_toggle_member_count = 0
-        self.latest_runtime_scroll_time = None
+        self.input.latest_runtime_scroll_time = None
 
     def configure_runtime_toggle_session(
         self,
@@ -299,13 +304,13 @@ class RunController(RunReadinessMixin, RunInputMixin):
             return False
 
         # Keep the macOS bg key poller alive while Option+Shift may still be held.
-        if platform.system() != "Darwin" or not self.ctrl_check_active:
-            self.setup_event_handlers()
+        if platform.system() != "Darwin" or not self.input.ctrl_check_active:
+            self.input.setup_event_handlers()
         else:
             # mac tap/poll은 키보드 트리거만 본다. 휠·마우스 버튼 트리거는 따로 듣는다.
-            self._start_runtime_toggle_mouse_listener()
+            self.input.start_runtime_toggle_mouse_listener()
 
-        self._run_pid = selected_process_pid(process)
+        self.input.run_pid = selected_process_pid(process)
         self.keystroke_processor.start()
         self.save_state()
         self.sound_player.play_start_sound()
@@ -341,7 +346,7 @@ class RunController(RunReadinessMixin, RunInputMixin):
             return
         logger.info(f"Target process restarted: PID {lost_pid} -> {new_pid}")
         processor.pid = new_pid
-        self._run_pid = new_pid
+        self.input.run_pid = new_pid
 
     def stop_simulation(self) -> None:
         if self.keystroke_processor:
@@ -351,9 +356,9 @@ class RunController(RunReadinessMixin, RunInputMixin):
         self.reset_runtime_toggle_session()
         self.gauge_text = ""
         if platform.system() != "Darwin" or not self.settings.toggle_start_stop_mac:
-            self.setup_event_handlers()
+            self.input.setup_event_handlers()
         else:
-            self._stop_runtime_toggle_mouse_listener()
+            self.input.stop_runtime_toggle_mouse_listener()
 
         if safe_call(self.host.is_alive):
             self.sound_player.play_stop_sound()
@@ -396,4 +401,4 @@ class RunController(RunReadinessMixin, RunInputMixin):
         self.terminate_event.set()
         safe_call(self.stop_simulation)
         safe_call(self.save_state)
-        safe_call(self.unbind_events)
+        safe_call(self.input.unbind_events)
