@@ -11,6 +11,7 @@ Windows system/hotkey 동작을 변경했다면 Windows 실환경 검증은 필�
 - macOS의 화면 기록 및 손쉬운 사용 권한 허용
 - `Quick` 프로필과 삭제 가능한 테스트 프로필 준비
 - 색상 변화를 직접 통제할 수 있는 화면 영역 준비
+- 반자동 스모크: `uv run -m tests.e2e.smoke` — fixture 창을 띄워 "실제 실행" 2·3·4(중지 후 입력 없음)와 게이지 7의 칸 범위 동작을 확인하고 PASS/FAIL을 출력한다. 실제 키를 주입하므로 실행 중에는 다른 입력을 하지 않는다. 수동 확인용 화면만 필요하면 `uv run -m tests.e2e.fixture_app --log <keys.jsonl> --coords <coords.json>`로 색 패치·10칸 게이지 창을 띄워 버튼으로 바꾼다.
 
 ## 앱과 프로필
 
