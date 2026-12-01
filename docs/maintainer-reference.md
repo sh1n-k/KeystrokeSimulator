@@ -66,7 +66,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/utils/sounds.py`, `app/utils/notification_sound_packs.py` | 알림음 재생(miniaudio)과 사운드 팩 정의·선택 |
 | `app/utils/_classic_notification_sounds.py`, `app/utils/_soft_notification_sounds.py`, `app/utils/_toggle_notification_sounds.py`, `app/utils/sound_assets.py` | base64 오디오만 담은 데이터 모듈. 손으로 고치지 않는다(soft 계열은 `uv run -m scripts.generate_soft_notification_sounds`로 생성). 한 줄이 수만 자라 `.rgignore`로 ripgrep 검색에서 뺐다 |
 | `app/utils/exception_hooks.py` | 처리되지 않은 예외(메인·스레드)를 로그로 남기는 훅 |
-| `app/storage/json_objects.py` | JSON 객체를 문자열 키 dict로 바꾸는 저장소 공용 helper. JSON 파일은 여기의 `write_text_atomic`(같은 디렉터리 `<이름>.tmp`에 쓰고 교체)으로 쓴다 |
+| `app/storage/json_objects.py` | JSON 객체를 문자열 키 dict로 바꾸는 저장소 공용 helper. 저장소의 상태 파일(프로필·설정·실행 세트·수정키 세트·`app_state.json`)은 여기의 `write_text_atomic`(같은 디렉터리 `<이름>.tmp`에 쓰고 교체, Windows 일시 잠금은 짧게 재시도)으로 쓴다. 그래프 캐시 같은 재생성 가능한 파일은 예외 |
 | `app/ui/tokens.py` | 툴킷과 무관한 색상·간격·아이콘 토큰 |
 | `app/ui/style.py` | Qt 스타일 적용, 상태 배지·시작 버튼 색. 일반 위젯은 플랫폼 기본 스타일과 시스템 라이트/다크를 따른다 |
 
@@ -158,7 +158,8 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | 프로필 경로·저장 | `app/storage/profile_storage.py`, `app/storage/profile_display.py`, `app/ui/main_window.py`, `app/presenters/workspace_model.py` | `test_profile_json_storage.py`, `test_profile_display.py`, `test_qt_main_window.py`, `test_workspace_model.py` | 앱과 프로필 |
 | 캡처 UI | `app/engine/capturer.py`, `app/engine/capture_session.py`, `app/domain/capture_geometry.py`, `app/domain/capture_render.py`, `app/domain/event_editing.py`, `app/presenters/capture_controller.py`, `app/ui/capture_hud.py`, `app/ui/capture_border.py`, `app/ui/workspace_detail.py`, processor 입력 형식 | `test_capturer.py`, `test_capture_session.py`, `test_capture_geometry.py`, `test_capture_controller.py`, `test_qt_capture_hud.py`, `test_event_editing.py`, `test_extract_roi_and_capture.py` | 앱과 프로필, 실제 화면 캡처 |
 | 실행 대상 프로세스 | `app/presenters/run_controller.py` (`match_process_index`, `follow_restarted_target`, `save_state`), `app/ui/main_window.py` (`refresh_processes`, `_restore_state`), `app/engine/processor.py` (`_check_target_alive`), `app/platform/system.py` (`ProcessCollector`, `ProcessUtils`) | `test_run_controller.py`, `test_qt_main_window.py`, `test_processor_key_execution.py`, `test_keystroke_utils.py` | 실제 실행 6, 설정과 복원 4; Windows 변경은 Windows 필수 |
-| OS listener·권한 | `app/platform/input_router.py`, `app/ui/dispatcher.py`, `app/presenters/run_controller.py`, `app/platform/system.py`, 관련 설정과 main-thread UI 갱신 | `test_input_router.py`, `test_run_controller.py`, `test_mac_key_poll.py`, `test_keystroke_utils.py` | 실제 실행; 변경 대상 OS에서 수행하고 Windows system/hotkey 변경은 Windows 필수 |
+| OS listener·권한 | `app/platform/input_router.py`, `app/platform/global_input.py`, `app/ui/dispatcher.py`, `app/presenters/run_controller.py`, `app/platform/system.py`, 관련 설정과 main-thread UI 갱신 | `test_input_router.py`, `test_run_controller.py`, `test_mac_key_poll.py`, `test_keystroke_utils.py` | 실제 실행; 변경 대상 OS에서 수행하고 Windows system/hotkey 변경은 Windows 필수 |
+| 키 입력 주입 | `app/platform/key_injector.py` (`KeySimulator`), `app/engine/processor.py` (`ModificationKeyHandler`, `_press_key_async`) | `test_key_injector.py`, `test_processor_key_execution.py`, `test_modification_key_handler.py` | 실제 실행; Windows `SendInput` 변경은 Windows 필수 |
 
 ## 테스트·검증 규칙
 

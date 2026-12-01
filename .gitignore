@@ -25,6 +25,7 @@ app_state.json
 user_settings.json
 modkey_sets.json
 run_sets.json
+*.json.tmp
 
 # Editor / OS noise
 .idea/
