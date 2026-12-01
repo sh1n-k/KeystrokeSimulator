@@ -98,6 +98,19 @@ class TestProfileJsonStorage(unittest.TestCase):
                 loaded = load_profile(prof_dir, profile.name, migrate=False)
                 self.assertEqual(loaded.runtime_toggle_key, trigger)
 
+    def test_json_roundtrip_keeps_mouse_action_keys(self):
+        keys = ("M_LEFT", "M_RIGHT", "M_MIDDLE", "MB_3", "MB_4", "W_UP", "W_DN")
+        with tempfile.TemporaryDirectory() as td:
+            prof_dir = Path(td)
+            profile = ProfileModel(
+                name="Mouse",
+                event_list=[EventModel(event_name=k, key_to_enter=k) for k in keys],
+            )
+            save_profile(prof_dir, profile, name=profile.name)
+
+            loaded = load_profile(prof_dir, profile.name, migrate=False)
+        self.assertEqual([e.key_to_enter for e in loaded.event_list], list(keys))
+
     def test_load_profile_normalizes_duplicate_and_blank_event_names_from_json(self):
         with tempfile.TemporaryDirectory() as td:
             prof_dir = Path(td)

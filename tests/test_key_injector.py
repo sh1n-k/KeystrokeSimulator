@@ -187,8 +187,10 @@ class TestDarwinKeyEventSource(unittest.TestCase):
             CGEventSourceCreate=source_create,
             CGEventCreateKeyboardEvent=create_event,
             CGEventPost=post_event,
+            CGEventSetIntegerValueField=lambda *_args: None,
             kCGHIDEventTap="HID_TAP",
             kCGEventSourceStateHIDSystemState="HID_STATE",
+            kCGEventSourceUserData=42,
         )
 
         with patch("app.platform.key_injector.importlib.import_module", return_value=fake_quartz):
@@ -197,6 +199,99 @@ class TestDarwinKeyEventSource(unittest.TestCase):
         self.assertEqual(created_sources, ["HID_STATE"])
         self.assertEqual(created_events, [(source_token, 0, True)])
         self.assertEqual(posted, [("HID_TAP", event_token)])
+
+
+class FakeQuartz:
+    """주입한 CGEvent를 기록하는 Quartz 대역. 이벤트는 만든 인자 튜플로 둔다."""
+
+    kCGEventSourceStateHIDSystemState = "HID_STATE"
+    kCGHIDEventTap = "HID_TAP"
+    kCGEventSourceUserData = 42
+    kCGEventLeftMouseDown, kCGEventLeftMouseUp = 1, 2
+    kCGEventRightMouseDown, kCGEventRightMouseUp = 3, 4
+    kCGEventOtherMouseDown, kCGEventOtherMouseUp = 25, 26
+    kCGScrollEventUnitLine = 1
+
+    def __init__(self) -> None:
+        self.posted: list[tuple[object, ...]] = []
+        self.marks: dict[tuple[object, ...], tuple[int, int]] = {}
+
+    def CGEventSourceCreate(self, _state: object) -> str:
+        return "SRC"
+
+    def CGEventCreateKeyboardEvent(self, _src: object, code: int, pressed: bool):
+        return ("key", code, pressed)
+
+    def CGEventCreate(self, _src: object) -> str:
+        return "NOW"
+
+    def CGEventGetLocation(self, _event: object) -> tuple[float, float]:
+        return (5.0, 6.0)
+
+    def CGEventCreateMouseEvent(
+        self, _src: object, kind: int, loc: object, button: int
+    ):
+        return ("mouse", kind, loc, button)
+
+    def CGEventCreateScrollWheelEvent(
+        self, _src: object, unit: int, count: int, delta: int
+    ):
+        return ("wheel", unit, count, delta)
+
+    def CGEventSetIntegerValueField(self, event, field: int, value: int) -> None:
+        self.marks[event] = (field, value)
+
+    def CGEventPost(self, _tap: object, event) -> None:
+        self.posted.append(event)
+
+
+class TestDarwinInjection(unittest.TestCase):
+    def press_and_release(self, key: str) -> FakeQuartz:
+        quartz = FakeQuartz()
+        sim = key_injector.KeySimulator("Darwin")
+        code = sim.mouse_codes[key] if key in sim.mouse_codes else int(key)
+        with patch(
+            "app.platform.key_injector.importlib.import_module", return_value=quartz
+        ):
+            sim.press(code)
+            sim.release(code)
+        return quartz
+
+    def test_click_is_down_then_up_at_cursor(self):
+        cases = {
+            "M_LEFT": (1, 2, 0),
+            "M_RIGHT": (3, 4, 1),
+            "M_MIDDLE": (25, 26, 2),
+            "MB_3": (25, 26, 3),
+            "MB_4": (25, 26, 4),
+        }
+        for key, (down, up, button) in cases.items():
+            with self.subTest(key=key):
+                posted = self.press_and_release(key).posted
+                self.assertEqual(
+                    posted,
+                    [
+                        ("mouse", down, (5.0, 6.0), button),
+                        ("mouse", up, (5.0, 6.0), button),
+                    ],
+                )
+
+    def test_wheel_scrolls_one_line_on_press_only(self):
+        self.assertEqual(self.press_and_release("W_UP").posted, [("wheel", 1, 1, 1)])
+        self.assertEqual(self.press_and_release("W_DN").posted, [("wheel", 1, 1, -1)])
+
+    def test_every_injected_event_carries_the_synthetic_mark(self):
+        for key in ("0", "M_LEFT", "W_UP"):
+            with self.subTest(key=key):
+                quartz = self.press_and_release(key)
+                self.assertTrue(quartz.posted)
+                for event in quartz.posted:
+                    self.assertEqual(
+                        quartz.marks[event], (42, key_injector.SYNTHETIC_EVENT_MARK)
+                    )
+
+    def test_mouse_values_are_only_offered_on_macos(self):
+        self.assertEqual(key_injector.KeySimulator("Windows").mouse_codes, {})
 
 
 if __name__ == "__main__":

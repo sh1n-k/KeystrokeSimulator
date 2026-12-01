@@ -1,9 +1,15 @@
+import threading
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from PIL import Image as PilImage
 
-from app.domain.models import EventModel
+from app.domain.models import EventModel, UserSettings
+from app.engine import processor as processor_module
 from app.engine.processor import KeystrokeProcessor
+from tests.test_key_injector import FakeQuartz
+
 
 
 def _make_processor_with_key_codes() -> KeystrokeProcessor:
@@ -146,6 +152,44 @@ class TestInitEventDataFieldMapping(unittest.TestCase):
         mock_warning.assert_called()
         self.assertIn("unsupported key", mock_warning.call_args[0][0])
         self.assertIn("NotARealKey", mock_warning.call_args[0][0])
+
+
+class TestMouseActionKeys(unittest.TestCase):
+    """마우스 동작 값은 키와 같은 이름표로 실행 이벤트에 로드된다."""
+
+    def make_processor(self, os_type: str, key: str) -> KeystrokeProcessor:
+        # 실행할 OS는 OS 경계라 platform.system만 바꾼다.
+        with patch.object(processor_module.platform, "system", return_value=os_type):
+            proc = KeystrokeProcessor(
+                SimpleNamespace(settings=UserSettings()),
+                "target (1)",
+                [_make_basic_event(key_to_enter=key)],
+                {},
+                threading.Event(),
+            )
+        self.addCleanup(proc.loop.close)
+        return proc
+
+    def test_macos_mouse_value_goes_to_mouse_injection(self):
+        proc = self.make_processor("Darwin", "M_LEFT")
+        key = proc.event_data_list[0]["key"]
+        self.assertEqual(key, "M_LEFT")
+
+        quartz = FakeQuartz()
+        with patch(
+            "app.platform.key_injector.importlib.import_module", return_value=quartz
+        ):
+            proc.sim.press(proc.key_codes[key])
+            proc.sim.release(proc.key_codes[key])
+        self.assertEqual(
+            [event[:2] for event in quartz.posted], [("mouse", 1), ("mouse", 2)]
+        )
+
+    def test_unsupported_os_warns_and_skips_mouse_value(self):
+        with patch.object(processor_module.logger, "warning") as mock_warning:
+            proc = self.make_processor("Windows", "W_UP")
+        self.assertIsNone(proc.event_data_list[0]["key"])
+        self.assertIn("unsupported key", mock_warning.call_args[0][0])
 
 
 class TestInitEventDataFiltering(unittest.TestCase):

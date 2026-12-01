@@ -143,8 +143,9 @@ class KeystrokeProcessor:
             s.key_pressed_time_max / 1000,
         )
 
-        self.key_codes = KeyUtils.get_key_list()
         self.sim = KeySimulator(self.os_type)
+        # 마우스 동작 값도 키와 같은 이름표·press/release 흐름을 탄다(지원 OS만).
+        self.key_codes = {**KeyUtils.get_key_list(), **self.sim.mouse_codes}
 
         # Thread Safety & State
         self.key_lock = threading.Lock()

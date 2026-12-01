@@ -39,6 +39,12 @@ class TestEventIssues(unittest.TestCase):
 
         self.assertTrue(any("key" in i for i in issues))
 
+    def test_mouse_action_counts_as_a_key(self):
+        event = screen_event(event_name="m", key_to_enter="M_LEFT")
+
+        self.assertEqual(event_issues(event), [])
+        self.assertFalse(event_needs_attention(event))
+
     def test_wait_action_needs_no_key(self):
         event = screen_event(event_name="w", key_to_enter=None, wait_action=True)
 

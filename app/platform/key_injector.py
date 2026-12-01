@@ -6,6 +6,16 @@ from typing import Any, cast
 
 from loguru import logger
 
+from app.domain.runtime_toggle import (
+    MOUSE_BUTTON_3_TRIGGER,
+    MOUSE_BUTTON_4_TRIGGER,
+    MOUSE_LEFT_CLICK,
+    MOUSE_MIDDLE_CLICK,
+    MOUSE_RIGHT_CLICK,
+    WHEEL_DOWN_TRIGGER,
+    WHEEL_UP_TRIGGER,
+)
+
 KeyAction = Callable[[int], None]
 
 
@@ -186,21 +196,63 @@ def _windows_key_release(code: int) -> None:
     _windows_send_key(code, key_up=True)
 
 
-def _darwin_key_event(code: int, pressed: bool) -> None:
-    quartz = importlib.import_module("Quartz")
-    source_create = cast(Callable[[object], object], quartz.CGEventSourceCreate)
-    create_event = cast(
-        Callable[[object, int, bool], object], quartz.CGEventCreateKeyboardEvent
-    )
-    post_event = cast(Callable[[object, object], None], quartz.CGEventPost)
-    source = source_create(quartz.kCGEventSourceStateHIDSystemState)
-    event = create_event(source, code, pressed)
-    if event is None:
-        logger.warning(
-            f"CGEventCreateKeyboardEvent failed for code={code} pressed={pressed}"
+# 앱이 주입한 macOS CGEvent의 kCGEventSourceUserData 값. 이벤트 탭은 이 값으로
+# 앱이 보낸 입력을 거른다.
+SYNTHETIC_EVENT_MARK = 0x4B53494D
+
+# macOS 마우스 동작 값 → 주입 코드. 키보드 키 코드(0~127)와 겹치지 않아 키와 같은
+# press/release 흐름을 탄다. 버튼은 0x1000 + CGEvent 버튼 번호, 휠은 0x1100대다.
+_DARWIN_MOUSE_BUTTON_BASE = 0x1000
+_DARWIN_WHEEL_UP = 0x1100
+_DARWIN_WHEEL_DOWN = 0x1101
+DARWIN_MOUSE_CODES = {
+    MOUSE_LEFT_CLICK: _DARWIN_MOUSE_BUTTON_BASE,
+    MOUSE_RIGHT_CLICK: _DARWIN_MOUSE_BUTTON_BASE + 1,
+    MOUSE_MIDDLE_CLICK: _DARWIN_MOUSE_BUTTON_BASE + 2,
+    MOUSE_BUTTON_3_TRIGGER: _DARWIN_MOUSE_BUTTON_BASE + 3,
+    MOUSE_BUTTON_4_TRIGGER: _DARWIN_MOUSE_BUTTON_BASE + 4,
+    WHEEL_UP_TRIGGER: _DARWIN_WHEEL_UP,
+    WHEEL_DOWN_TRIGGER: _DARWIN_WHEEL_DOWN,
+}
+
+
+def _darwin_mouse_event(quartz: Any, source: object, code: int, pressed: bool) -> Any:
+    """현재 커서 위치의 버튼 down/up, 휠은 한 칸(line 단위, 위가 양수)."""
+    if code in (_DARWIN_WHEEL_UP, _DARWIN_WHEEL_DOWN):
+        delta = 1 if code == _DARWIN_WHEEL_UP else -1
+        return quartz.CGEventCreateScrollWheelEvent(
+            source, quartz.kCGScrollEventUnitLine, 1, delta
         )
+    button = code - _DARWIN_MOUSE_BUTTON_BASE
+    if button == 0:
+        down, up = quartz.kCGEventLeftMouseDown, quartz.kCGEventLeftMouseUp
+    elif button == 1:
+        down, up = quartz.kCGEventRightMouseDown, quartz.kCGEventRightMouseUp
+    else:
+        down, up = quartz.kCGEventOtherMouseDown, quartz.kCGEventOtherMouseUp
+    location = quartz.CGEventGetLocation(quartz.CGEventCreate(None))
+    return quartz.CGEventCreateMouseEvent(
+        source, down if pressed else up, location, button
+    )
+
+
+def _darwin_key_event(code: int, pressed: bool) -> None:
+    if not pressed and code in (_DARWIN_WHEEL_UP, _DARWIN_WHEEL_DOWN):
+        # 휠은 누를 때 한 칸만 굴리고 뗄 때는 보낼 것이 없다.
         return
-    post_event(quartz.kCGHIDEventTap, event)
+    quartz = importlib.import_module("Quartz")
+    source = quartz.CGEventSourceCreate(quartz.kCGEventSourceStateHIDSystemState)
+    if code >= _DARWIN_MOUSE_BUTTON_BASE:
+        event = _darwin_mouse_event(quartz, source, code, pressed)
+    else:
+        event = quartz.CGEventCreateKeyboardEvent(source, code, pressed)
+    if event is None:
+        logger.warning(f"CGEvent creation failed for code={code} pressed={pressed}")
+        return
+    quartz.CGEventSetIntegerValueField(
+        event, quartz.kCGEventSourceUserData, SYNTHETIC_EVENT_MARK
+    )
+    quartz.CGEventPost(quartz.kCGHIDEventTap, event)
 
 
 def _darwin_key_press(code: int) -> None:
@@ -214,11 +266,14 @@ def _darwin_key_release(code: int) -> None:
 class KeySimulator:
     def __init__(self, os_type: str) -> None:
         self.os_type = os_type
+        # 키 이름표에 더해 쓸 마우스 동작 값의 주입 코드. 지원하는 OS에만 있다.
+        self.mouse_codes: dict[str, int] = {}
         if os_type == "Windows":
             self.press: KeyAction = _windows_key_press
             self.release: KeyAction = _windows_key_release
         elif os_type == "Darwin":
             self.press = _darwin_key_press
             self.release = _darwin_key_release
+            self.mouse_codes = DARWIN_MOUSE_CODES
         else:
             self.press = self.release = _noop_key_action

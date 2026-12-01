@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -31,6 +32,15 @@ from PySide6.QtWidgets import (
 from app.domain.event_editing import event_issues
 from app.domain.key_codes import KeyCodes
 from app.domain.models import EventModel
+from app.domain.runtime_toggle import (
+    MOUSE_BUTTON_3_TRIGGER,
+    MOUSE_BUTTON_4_TRIGGER,
+    MOUSE_LEFT_CLICK,
+    MOUSE_MIDDLE_CLICK,
+    MOUSE_RIGHT_CLICK,
+    WHEEL_DOWN_TRIGGER,
+    WHEEL_UP_TRIGGER,
+)
 from app.presenters.workspace_model import WorkspaceModel
 from app.ui import tokens
 from app.ui import style
@@ -159,6 +169,21 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
             txt("(Wait — no input)", "(대기 — 입력 없음)"), WAIT_KEY_ITEM
         )
         self.combo_key.addItems(KeyCodes.get_key_name_list())
+        if sys.platform == "darwin":
+            # 마우스 동작은 표시 문자열과 저장값(항목 데이터)이 다르다.
+            for value, label in (
+                (MOUSE_LEFT_CLICK, txt("Mouse left click", "마우스 왼쪽 클릭")),
+                (MOUSE_RIGHT_CLICK, txt("Mouse right click", "마우스 오른쪽 클릭")),
+                (MOUSE_MIDDLE_CLICK, txt("Mouse middle click", "마우스 가운데 클릭")),
+                (MOUSE_BUTTON_3_TRIGGER, txt("Mouse back button", "마우스 뒤로 버튼")),
+                (
+                    MOUSE_BUTTON_4_TRIGGER,
+                    txt("Mouse forward button", "마우스 앞으로 버튼"),
+                ),
+                (WHEEL_UP_TRIGGER, txt("Mouse wheel up", "마우스 휠 위로")),
+                (WHEEL_DOWN_TRIGGER, txt("Mouse wheel down", "마우스 휠 아래로")),
+            ):
+                self.combo_key.addItem(label, value)
         self.combo_key.setMaxVisibleItems(20)
         self.combo_key.activated.connect(self._on_key_changed)
         self.lbl_key = QLabel(txt("Key", "키"))
@@ -366,7 +391,11 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
             if event.wait_action:
                 index = self.combo_key.findData(WAIT_KEY_ITEM)
             else:
-                index = self.combo_key.findText(event.key_to_enter or "")
+                key = event.key_to_enter or ""
+                index = self.combo_key.findText(key)
+                if index < 0:
+                    # 마우스 동작은 저장값이 항목 데이터에 있다.
+                    index = self.combo_key.findData(key)
             self.combo_key.setCurrentIndex(max(index, 0))
             self.combo_key.setEnabled(is_rule)
             self.lbl_key.setEnabled(is_rule)
@@ -507,7 +536,10 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         if self.combo_key.currentData() == WAIT_KEY_ITEM:
             self.model.set_event_wait(self.current)
             return
-        self.model.set_event_key(self.current, self.combo_key.currentText() or None)
+        self.model.set_event_key(
+            self.current,
+            self.combo_key.currentData() or self.combo_key.currentText() or None,
+        )
 
     def _on_group_changed(self, *_args: object) -> None:
         if self.current is None or self._syncing:

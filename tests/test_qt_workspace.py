@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -653,6 +654,25 @@ class TestEditing(WorkspaceWindowCase):
         combo.activated.emit(key_index)
         self.assertFalse(event.wait_action)
         self.assertEqual(event.key_to_enter, "3")
+
+    @unittest.skipUnless(sys.platform == "darwin", "mouse actions are macOS only")
+    def test_mouse_item_in_key_combo_saves_mouse_value(self) -> None:
+        event = self.event("02 b")
+        self.ws.tree.select([event])
+        combo = self.ws.detail.combo_key
+
+        index = combo.findData("M_LEFT")
+        self.assertEqual(combo.itemText(index), "Mouse left click")
+        combo.setCurrentIndex(index)
+        combo.activated.emit(index)
+        self.flush()
+
+        self.assertEqual(event.key_to_enter, "M_LEFT")
+        saved = next(e for e in self.saved() if e.event_name == "02 b")
+        self.assertEqual(saved.key_to_enter, "M_LEFT")
+        self.ws.tree.select([self.event("01 a")])
+        self.ws.tree.select([event])
+        self.assertEqual(combo.currentIndex(), index)
 
     def test_add_rule_selects_it_and_saves_incomplete(self) -> None:
         self.ws.btn_add_rule.click()
