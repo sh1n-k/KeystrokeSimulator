@@ -220,6 +220,29 @@ class TestFields(QtSettingsTestCase):
         dialog.ok_button.click()
         self.assertEqual(self.saved()["mac_start_stop_trigger"], "MB_3")
 
+    def test_mac_trigger_field_captures_modifier_chord_on_release(self) -> None:
+        dialog = self.make(is_windows=False)
+        dialog.show()
+        edit = dialog.key_edit
+        assert edit is not None
+        edit.setFocus()
+        cmd, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+
+        QTest.keyPress(edit, Qt.Key.Key_Control, cmd)
+        QTest.keyPress(edit, Qt.Key.Key_Shift, cmd | shift)
+        QTest.keyRelease(edit, Qt.Key.Key_Shift, cmd)
+        QTest.keyRelease(edit, Qt.Key.Key_Control)
+        self.assertEqual(dialog.form.settings.mac_start_stop_trigger, "CMD+SHIFT")
+        self.assertEqual(edit.text(), "⌘⇧")
+
+        # 수정키 하나는 받지 않고, 수정키+일반 키 조합도 받지 않는다.
+        QTest.keyPress(edit, Qt.Key.Key_Shift, shift)
+        QTest.keyRelease(edit, Qt.Key.Key_Shift)
+        QTest.keyPress(edit, Qt.Key.Key_Alt, Qt.KeyboardModifier.AltModifier)
+        QTest.keyClick(edit, Qt.Key.Key_K, Qt.KeyboardModifier.AltModifier)
+        QTest.keyRelease(edit, Qt.Key.Key_Alt)
+        self.assertEqual(dialog.form.settings.mac_start_stop_trigger, "CMD+SHIFT")
+
     def test_windows_requires_key_unless_alt_shift(self) -> None:
         save_user_settings(UserSettings(start_stop_key="DISABLED"))
         dialog = self.make(is_windows=True)

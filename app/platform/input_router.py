@@ -66,15 +66,6 @@ class InputRouter:
             listener.start()
         return listener
 
-    def remove(self, listener: InputListener) -> None:
-        """리스너 하나만 멈추고 목록에서 뺀다. 다른 리스너와 전달은 그대로 둔다."""
-        if listener in self._listeners:
-            self._listeners.remove(listener)
-        try:
-            listener.stop()
-        except Exception:
-            pass
-
     def post(self, action: Callable[[], object]) -> None:
         self.dispatcher.post(action)
 

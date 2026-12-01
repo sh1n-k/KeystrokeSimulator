@@ -5,8 +5,22 @@ from __future__ import annotations
 from typing import ClassVar
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent, QWheelEvent
+from PySide6.QtGui import (
+    QFocusEvent,
+    QGuiApplication,
+    QKeyEvent,
+    QMouseEvent,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import QLineEdit, QWidget
+
+from app.domain.runtime_toggle import (
+    MOUSE_BUTTON_2_TRIGGER,
+    MOUSE_BUTTON_3_TRIGGER,
+    MOUSE_BUTTON_4_TRIGGER,
+    WHEEL_DOWN_TRIGGER,
+    WHEEL_UP_TRIGGER,
+)
 
 # 대화상자가 처리해야 하는 키(닫기·기본 버튼·포커스 이동)는 칸이 먹지 않는다.
 _PASS_THROUGH_KEYS = frozenset(
@@ -74,9 +88,9 @@ class TriggerCaptureEdit(KeyCaptureEdit):
         Qt.Key.Key_Shift.value: "SHIFT",
     }
     _BUTTONS: ClassVar[dict[Qt.MouseButton, str]] = {
-        Qt.MouseButton.MiddleButton: "MB_2",
-        Qt.MouseButton.BackButton: "MB_3",
-        Qt.MouseButton.ForwardButton: "MB_4",
+        Qt.MouseButton.MiddleButton: MOUSE_BUTTON_2_TRIGGER,
+        Qt.MouseButton.BackButton: MOUSE_BUTTON_3_TRIGGER,
+        Qt.MouseButton.ForwardButton: MOUSE_BUTTON_4_TRIGGER,
     }
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -108,6 +122,11 @@ class TriggerCaptureEdit(KeyCaptureEdit):
             return
         super().keyReleaseEvent(event)
 
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        # 수정키를 누른 채 창을 떠나면 뗌을 못 받으니 누르던 조합을 버린다.
+        self._chord.clear()
+        super().focusOutEvent(event)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if trigger := self._BUTTONS.get(event.button()):
             self.keyCaptured.emit(trigger)
@@ -117,5 +136,5 @@ class TriggerCaptureEdit(KeyCaptureEdit):
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         if delta := event.angleDelta().y():
-            self.keyCaptured.emit("W_UP" if delta > 0 else "W_DN")
+            self.keyCaptured.emit(WHEEL_UP_TRIGGER if delta > 0 else WHEEL_DOWN_TRIGGER)
         event.accept()

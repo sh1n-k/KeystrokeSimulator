@@ -207,6 +207,7 @@ class FakeQuartz:
     kCGEventSourceStateHIDSystemState = "HID_STATE"
     kCGHIDEventTap = "HID_TAP"
     kCGEventSourceUserData = 42
+    kCGMouseEventClickState = 1
     kCGEventLeftMouseDown, kCGEventLeftMouseUp = 1, 2
     kCGEventRightMouseDown, kCGEventRightMouseUp = 3, 4
     kCGEventOtherMouseDown, kCGEventOtherMouseUp = 25, 26
@@ -214,7 +215,7 @@ class FakeQuartz:
 
     def __init__(self) -> None:
         self.posted: list[tuple[object, ...]] = []
-        self.marks: dict[tuple[object, ...], tuple[int, int]] = {}
+        self.fields: dict[tuple[object, ...], dict[int, int]] = {}
 
     def CGEventSourceCreate(self, _state: object) -> str:
         return "SRC"
@@ -239,7 +240,7 @@ class FakeQuartz:
         return ("wheel", unit, count, delta)
 
     def CGEventSetIntegerValueField(self, event, field: int, value: int) -> None:
-        self.marks[event] = (field, value)
+        self.fields.setdefault(event, {})[field] = value
 
     def CGEventPost(self, _tap: object, event) -> None:
         self.posted.append(event)
@@ -267,7 +268,10 @@ class TestDarwinInjection(unittest.TestCase):
         }
         for key, (down, up, button) in cases.items():
             with self.subTest(key=key):
-                posted = self.press_and_release(key).posted
+                quartz = self.press_and_release(key)
+                posted = quartz.posted
+                for event in posted:
+                    self.assertEqual(quartz.fields[event][quartz.kCGMouseEventClickState], 1)
                 self.assertEqual(
                     posted,
                     [
@@ -287,7 +291,7 @@ class TestDarwinInjection(unittest.TestCase):
                 self.assertTrue(quartz.posted)
                 for event in quartz.posted:
                     self.assertEqual(
-                        quartz.marks[event], (42, key_injector.SYNTHETIC_EVENT_MARK)
+                        quartz.fields[event][42], key_injector.SYNTHETIC_EVENT_MARK
                     )
 
     def test_mouse_values_are_only_offered_on_macos(self):

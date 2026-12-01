@@ -111,7 +111,27 @@ class RunInputController:
             )
             self.router.add(self.start_stop_mouse_listener)
 
-        self.start_runtime_toggle_mouse_listener()
+        # 휠·마우스 버튼 단축키 묶음. macOS는 CGEventTap이 맡는다.
+        if (
+            not use_mac_hotkeys
+            and self._owner.runtime_toggle_enabled
+            and (
+                is_wheel_runtime_toggle_trigger(runtime_toggle_trigger)
+                or is_mouse_button_runtime_toggle_trigger(runtime_toggle_trigger)
+            )
+        ):
+            self.runtime_toggle_mouse_listener = cast(
+                InputListener,
+                mouse_listener(
+                    on_scroll=lambda x, y, dx, dy: self.router.post(
+                        lambda: self.on_runtime_toggle_mouse_scroll(x, y, dx, dy)
+                    ),
+                    on_click=lambda x, y, button, pressed: self.router.post(
+                        lambda: self.on_runtime_toggle_mouse_click(x, y, button, pressed)
+                    ),
+                ),
+            )
+            self.router.add(self.runtime_toggle_mouse_listener)
 
         should_listen_keyboard = (
             (
@@ -137,39 +157,6 @@ class RunInputController:
                 ),
             )
             self.router.add(self.keyboard_listener)
-
-    def start_runtime_toggle_mouse_listener(self) -> None:
-        """휠·마우스 버튼 단축키 묶음 트리거를 듣는다. 키보드 트리거는 다른 리스너가,
-        macOS는 CGEventTap이 맡는다."""
-        self.stop_runtime_toggle_mouse_listener()
-        trigger = normalize_runtime_toggle_trigger(self._owner.runtime_toggle_key)
-        if (
-            platform.system() == "Darwin"
-            or not self._owner.runtime_toggle_enabled
-            or not (
-                is_wheel_runtime_toggle_trigger(trigger)
-                or is_mouse_button_runtime_toggle_trigger(trigger)
-            )
-        ):
-            return
-        self.runtime_toggle_mouse_listener = cast(
-            InputListener,
-            mouse_listener(
-                on_scroll=lambda x, y, dx, dy: self.router.post(
-                    lambda: self.on_runtime_toggle_mouse_scroll(x, y, dx, dy)
-                ),
-                on_click=lambda x, y, button, pressed: self.router.post(
-                    lambda: self.on_runtime_toggle_mouse_click(x, y, button, pressed)
-                ),
-            ),
-        )
-        self.router.add(self.runtime_toggle_mouse_listener)
-
-    def stop_runtime_toggle_mouse_listener(self) -> None:
-        listener = self.runtime_toggle_mouse_listener
-        self.runtime_toggle_mouse_listener = None
-        if listener is not None:
-            self.router.remove(listener)
 
     def unbind_events(self) -> None:
         self.router.stop()

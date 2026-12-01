@@ -126,6 +126,20 @@ class TestMacHotkeyTap(unittest.TestCase):
         self.assertEqual(self._send(flags, keycode=58), "passed")
         self.assertEqual(self._fired(), (1, 0))
 
+    def test_chord_passes_releases_of_keys_whose_press_passed(self) -> None:
+        """Cmd 누름(통과) → Shift(발동) → Cmd 먼저 뗌: 앞 앱이 Cmd 누름·뗌 짝을 본다."""
+        self.start_trigger = "CMD+SHIFT"
+        flags = self.quartz.kCGEventFlagsChanged
+        self.mods = frozenset({"CMD"})
+        self.assertEqual(self._send(flags, keycode=55), "passed")
+        self.mods = frozenset({"CMD", "SHIFT"})
+        self.assertIsNone(self._send(flags, keycode=56))
+        self.mods = frozenset({"SHIFT"})
+        self.assertEqual(self._send(flags, keycode=55), "passed")
+        self.mods = frozenset()
+        self.assertIsNone(self._send(flags, keycode=56))
+        self.assertEqual(self._fired(), (1, 0))
+
     def test_chord_needs_exact_modifiers(self) -> None:
         self.start_trigger = "CMD+SHIFT"
         self.mods = frozenset({"CMD", "SHIFT", "ALT"})

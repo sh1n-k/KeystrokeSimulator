@@ -25,13 +25,7 @@ MOUSE_MIDDLE_CLICK = "M_MIDDLE"
 # macOS 시작/중지 트리거: 키 하나, 수정키 조합("ALT+SHIFT"), 아래 마우스 입력.
 # 좌·우 클릭(버튼 0·1)은 받지 않는다.
 MOUSE_BUTTON_2_TRIGGER = "MB_2"
-MAC_START_STOP_MOUSE_TRIGGERS = (
-    WHEEL_UP_TRIGGER,
-    WHEEL_DOWN_TRIGGER,
-    MOUSE_BUTTON_2_TRIGGER,
-    MOUSE_BUTTON_3_TRIGGER,
-    MOUSE_BUTTON_4_TRIGGER,
-)
+MAC_START_STOP_MOUSE_TRIGGERS = (*MOUSE_TRIGGER_TOKENS, MOUSE_BUTTON_2_TRIGGER)
 MAC_CHORD_MODIFIERS = ("CMD", "CTRL", "ALT", "SHIFT")
 _MAC_MODIFIER_KEY_NAMES = {
     "CMD": "Command",
@@ -72,7 +66,9 @@ def normalize_mac_start_stop_trigger(value: str | None) -> str | None:
         if len(mods) == len(parts) >= 2 and mods <= set(MAC_CHORD_MODIFIERS):
             return "+".join(m for m in MAC_CHORD_MODIFIERS if m in mods)
         return None
-    return raw if start_stop_key_valid(raw) else None
+    # 탭이 키 코드를 찾을 수 있는 키만(macOS F키는 F1~F12).
+    valid = start_stop_key_valid(raw) and _canonical_key_name(raw, os_name="Darwin")
+    return raw if valid else None
 
 
 def display_mac_start_stop_trigger(trigger: str | None) -> str:

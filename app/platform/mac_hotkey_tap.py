@@ -113,9 +113,8 @@ class MacHotkeyTapListener:
         self._last_fire: dict[Action, float] = {}
         self._last_wheel: dict[Action, float] = {}
         self._chord_was_down = False
-        # 조합이 발동하면 조합 수정키를 모두 뗄 때까지 가로채, 앞 앱이 반쪽
-        # 수정키 쌍을 보지 않게 한다.
-        self._swallow_chord = False
+        # 가로챈 조합 수정키(키 코드). 뗌도 같이 가로챈다.
+        self._swallowed_chord_keys: set[int] = set()
         # 누름을 가로챈 키·버튼. 뗌도 같이 가로챈다.
         self._swallowed: set[tuple[InputKind, int]] = set()
 
@@ -172,7 +171,7 @@ class MacHotkeyTapListener:
 
     def _reset_state(self) -> None:
         self._chord_was_down = False
-        self._swallow_chord = False
+        self._swallowed_chord_keys.clear()
         self._swallowed.clear()
 
     def _run(self, ready: threading.Event) -> None:
@@ -330,17 +329,27 @@ class MacHotkeyTapListener:
         if not chord:
             return False
         down = KeyUtils.mac_modifiers_down()
-        if not down & chord:
-            self._swallow_chord = False
         chord_down = down == chord
-        if chord_down and not self._chord_was_down and self._target_active():
-            self._swallow_chord = True
+        fired = chord_down and not self._chord_was_down and self._target_active()
+        if fired:
             self._fire("start", now)
         self._chord_was_down = chord_down
-        chord_keycodes = {
-            code for m in chord for code in KeyUtils.MAC_MODIFIER_KEYCODES[m.lower()]
+        names = {
+            code: m for m in chord for code in KeyUtils.MAC_MODIFIER_KEYCODES[m.lower()]
         }
-        return self._swallow_chord and keycode in chord_keycodes
+        if keycode not in names:
+            return False
+        if names[keycode] in down:
+            # 발동한 누름과 조합이 이어지는 동안의 누름만 가로챈다.
+            if fired or self._swallowed_chord_keys:
+                self._swallowed_chord_keys.add(keycode)
+                return True
+            return False
+        # 뗌은 누름을 가로챈 키만 가로채, 앞 앱이 누름·뗌 짝을 맞춰 보게 한다.
+        if keycode in self._swallowed_chord_keys:
+            self._swallowed_chord_keys.discard(keycode)
+            return True
+        return False
 
     def _trigger(self, action: Action) -> str | None:
         try:
@@ -354,12 +363,5 @@ class MacHotkeyTapListener:
         if last is not None and now - last < self._debounce[action]:
             return
         self._last_fire[action] = now
-        callback = self._callbacks[action]
-
-        def run() -> None:
-            try:
-                callback()
-            except Exception:
-                logger.exception(f"mac {action} callback failed")
-
-        self._session.post(run)
+        # 예외는 InputRouter가 잡아 기록한다.
+        self._session.post(self._callbacks[action])

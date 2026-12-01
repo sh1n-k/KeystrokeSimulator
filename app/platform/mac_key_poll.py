@@ -144,12 +144,5 @@ class MacKeyPollListener:
         if not self._target_active():
             return
         self._last_fire[action] = now
-        callback = self._callbacks[action]
-
-        def run() -> None:
-            try:
-                callback()
-            except Exception:
-                logger.exception(f"mac {action} callback failed")
-
-        self._session.post(run)
+        # 예외는 InputRouter가 잡아 기록한다.
+        self._session.post(self._callbacks[action])

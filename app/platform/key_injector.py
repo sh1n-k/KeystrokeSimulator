@@ -205,7 +205,7 @@ SYNTHETIC_EVENT_MARK = 0x4B53494D
 _DARWIN_MOUSE_BUTTON_BASE = 0x1000
 _DARWIN_WHEEL_UP = 0x1100
 _DARWIN_WHEEL_DOWN = 0x1101
-DARWIN_MOUSE_CODES = {
+_DARWIN_MOUSE_CODES = {
     MOUSE_LEFT_CLICK: _DARWIN_MOUSE_BUTTON_BASE,
     MOUSE_RIGHT_CLICK: _DARWIN_MOUSE_BUTTON_BASE + 1,
     MOUSE_MIDDLE_CLICK: _DARWIN_MOUSE_BUTTON_BASE + 2,
@@ -231,9 +231,13 @@ def _darwin_mouse_event(quartz: Any, source: object, code: int, pressed: bool) -
     else:
         down, up = quartz.kCGEventOtherMouseDown, quartz.kCGEventOtherMouseUp
     location = quartz.CGEventGetLocation(quartz.CGEventCreate(None))
-    return quartz.CGEventCreateMouseEvent(
+    event = quartz.CGEventCreateMouseEvent(
         source, down if pressed else up, location, button
     )
+    if event is not None:
+        # 클릭 횟수가 0이면 클릭으로 치지 않는 앱이 있다.
+        quartz.CGEventSetIntegerValueField(event, quartz.kCGMouseEventClickState, 1)
+    return event
 
 
 def _darwin_key_event(code: int, pressed: bool) -> None:
@@ -241,18 +245,23 @@ def _darwin_key_event(code: int, pressed: bool) -> None:
         # 휠은 누를 때 한 칸만 굴리고 뗄 때는 보낼 것이 없다.
         return
     quartz = importlib.import_module("Quartz")
-    source = quartz.CGEventSourceCreate(quartz.kCGEventSourceStateHIDSystemState)
+    source_create = cast(Callable[[object], object], quartz.CGEventSourceCreate)
+    create_event = cast(
+        Callable[[object, int, bool], object], quartz.CGEventCreateKeyboardEvent
+    )
+    post_event = cast(Callable[[object, object], None], quartz.CGEventPost)
+    source = source_create(quartz.kCGEventSourceStateHIDSystemState)
     if code >= _DARWIN_MOUSE_BUTTON_BASE:
         event = _darwin_mouse_event(quartz, source, code, pressed)
     else:
-        event = quartz.CGEventCreateKeyboardEvent(source, code, pressed)
+        event = create_event(source, code, pressed)
     if event is None:
         logger.warning(f"CGEvent creation failed for code={code} pressed={pressed}")
         return
     quartz.CGEventSetIntegerValueField(
         event, quartz.kCGEventSourceUserData, SYNTHETIC_EVENT_MARK
     )
-    quartz.CGEventPost(quartz.kCGHIDEventTap, event)
+    post_event(quartz.kCGHIDEventTap, event)
 
 
 def _darwin_key_press(code: int) -> None:
@@ -274,6 +283,6 @@ class KeySimulator:
         elif os_type == "Darwin":
             self.press = _darwin_key_press
             self.release = _darwin_key_release
-            self.mouse_codes = DARWIN_MOUSE_CODES
+            self.mouse_codes = _DARWIN_MOUSE_CODES
         else:
             self.press = self.release = _noop_key_action

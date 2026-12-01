@@ -39,6 +39,7 @@ class TestNormalize(unittest.TestCase):
             "MB_0",
             "MB_1",
             "MB_5",
+            "F13",
         ):
             self.assertIsNone(normalize_mac_start_stop_trigger(raw), raw)
 
