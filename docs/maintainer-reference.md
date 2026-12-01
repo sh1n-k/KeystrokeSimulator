@@ -16,14 +16,18 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/__main__.py` | GUI 진입점(`app.ui.application.main`) |
 | `app/ui/application.py` | `QApplication` 생성, 앱 아이콘(`app/ui/assets/app_icon.svg`) 적용, 로그·예외 훅, 스타일 적용, SIGINT/SIGTERM 종료 |
 | `app/ui/main_window.py` | 실행 창(대상 앱·실행·수정키 콤보, 상태 배지, 시작 버튼, ⚙ 메뉴) |
-| `app/presenters/run_controller.py` | `RunController`: 설정·실행 대상 표시, 실행 구성, runtime toggle 세션, 시작/중지, 대상 재시작 추적, 게이지 값 전달, 상태 저장. 아래 두 mixin(공통 상태 `RunState` 상속)을 상속한다 |
-| `app/presenters/run_state.py` | `RunState`: `RunController`와 두 mixin이 함께 쓰는 실행 상태 속성 초기화(`__init__`) |
+| `app/presenters/run_controller.py` | `RunController`: 설정·실행 대상 표시, 실행 구성, runtime toggle 세션, 시작/중지, 대상 재시작 추적, 게이지 값 전달, 상태 저장. `RunReadinessMixin`(공통 상태 `RunState` 상속)을 상속하고, 전역 입력 처리는 합성 객체 `input`(`RunInputController`)에 맡긴다 |
+| `app/presenters/run_state.py` | `RunState`: `RunController`와 `RunReadinessMixin`이 함께 쓰는 실행 상태 속성 초기화(`__init__`). 입력 쪽 상태는 `RunInputController`가 갖는다 |
 | `app/presenters/run_support.py` | 실행 창 공용 타입(`Readiness`, `RunSelection`, `RunHost`, `StatusAction`)과 순수 helper: 대상 프로세스 매칭(`match_process_index`), 실행 가능 이벤트, 게이지 값 표시, legacy 실행 프로필 마이그레이션 |
-| `app/presenters/run_readiness.py` | `RunReadinessMixin`: 준비 상태(`readiness`), 시작/중지 키(`_start_stop_key`), 단축키 안내 문구 |
-| `app/presenters/run_input.py` | `RunInputMixin`: OS listener 연결·해제, 시작/중지·단축키 묶음 trigger 판정, macOS hotkey tap·폴링 폴백, 마우스 휠·버튼 |
+| `app/presenters/run_readiness.py` | `RunReadinessMixin`: 준비 상태(`readiness`), 시작/중지 키(`start_stop_key`), 단축키 안내 문구 |
+| `app/presenters/run_input.py` | `RunInputController`(`RunController.input`, 합성): OS listener 연결·해제, 시작/중지·단축키 묶음 trigger 판정, macOS hotkey tap·폴링 폴백, 마우스 휠·버튼. 입력 쪽 상태(listener, 키 상태, 디바운스 시각, 실행 대상 `run_pid`)를 갖고, 실행 쪽은 `RunInputOwner` 프로토콜(설정·실행 상태 조회, 시작/중지·단축키 묶음 토글)로만 본다 |
 | `app/platform/input_router.py` | OS listener 수명, App Nap 응답성 유지, `Dispatcher` 프로토콜(start/post/stop)로 메인 스레드 전달 |
 | `app/ui/dispatcher.py` | Qt `Dispatcher`: Signal + QueuedConnection으로 메인 스레드 실행, `stop` 시 세대 번호로 남은 동작 폐기 |
-| `app/engine/processor.py` | capture → match → condition → group priority → keystroke 처리 |
+| `app/engine/processor.py` | 실행 루프: capture → match → 사이클 판정(`cycle_decision`) → keystroke, 게이지 기록, 대상 프로세스 확인, 화면 백엔드 교체. 시간 간격·대기는 `time.monotonic()`으로 잰다 |
+| `app/engine/cycle_decision.py` | 한 사이클의 판정 순수 함수(lock·asyncio·OS 호출 없음): 조건 체인 해석(`resolve_effective_states`), 그룹 우선순위(`select_by_group_priority`), 실행 중복 제거, 이를 묶은 `decide_cycle` |
+| `app/engine/image_frame.py` | 캡처 프레임 `ImageFrame`(BGR/BGRX 버퍼 뷰)과 `pixel_from_object`. processor·화면 백엔드·점 위치 확인이 함께 쓴다 |
+| `app/engine/modification_keys.py` | `ModificationKeyHandler`: 수정키가 눌린 동안 설정된 키를 대신 누름, `normalize_key_name` |
+| `app/engine/repeated_error_log.py` | `RepeatedErrorLog`: 실행 루프 반복 오류 로그를 시간 간격으로 묶음 |
 | `app/domain/models.py` | `EventModel`, `ProfileModel`, `UserSettings` 계약 |
 | `app/engine/capturer.py` | 화면 캡처 스레드 |
 | `app/engine/screen_backend.py` | 실행 루프 화면 백엔드. Windows는 mss, macOS는 SCStream |
@@ -87,14 +91,14 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 
 ## Processor 불변조건
 
-- `_resolve_effective_states`가 한 loop 안에서 조건 체인의 유효 상태를 해석한다.
+- 한 loop의 판정은 `cycle_decision.decide_cycle` 하나로 한다. processor는 상태 스냅숏(`current_states`, runtime toggle)을 lock 안에서 떠서 넘기고 결과를 반영만 한다. `resolve_effective_states`(processor에서는 `_resolve_effective_states`)가 조건 체인의 유효 상태를 해석한다. 판정 불변조건은 `tests/test_cycle_decision.py`가 입력→출력으로 고정한다.
 - 같은 `group_id`에서 매칭된 동작이 여러 개면 `(priority, name)`이 가장 작은 것이 실행된다. 작업 공간 목록은 그룹 안에서 같은 순서로 보이며, 드래그로 순서를 바꿀 때만 그룹 안에서 0부터 `priority`를 다시 쓴다.
 - `execute_action=False` 이벤트(UI 용어: 상태)는 조건 평가에는 참여하지만 키 입력을 실행하지 않는다. `execute_action=True`는 동작이다(UI 용어). 코드 식별자(`signal`, `rule`)는 그대로 둔다.
 - `wait_action=True` 동작(UI: 키 드롭다운의 "대기")은 그룹 선택에는 참여하지만 키를 누르지 않는다. 그룹에서 선택되면 그 루프에는 아래 동작이 실행되지 않으므로, 상위 동작이 자원을 기다리는 동안 하위 동작이 끼어들지 않게 막는 데 쓴다. 대기와 `key_to_enter`는 둘 중 하나만 저장한다.
 - 화면 좌표가 없는 이벤트(`EventModel.is_screenless_input`)는 조건이 하나 이상일 때만 로드하고, raw match를 True로 둔 뒤 기존 조건 AND로 판정한다. 동작이면 키를 실행하고, 상태면 파생 상태(`is_derived_state`, 목록 배지 "파생")로서 다른 이벤트의 조건으로만 쓰인다. 공통 조건을 파생 상태 하나로 묶어 여러 동작이 참조하게 하는 용도다.
 - 게이지(`match_mode="gauge"`, UI: ＋ 게이지)는 상태 전용이다. 키·조건·단축키 묶음 설정은 실행에서 무시한다. 첫 칸(`latest_position`+`clicked_position`)과 마지막 칸(`gauge_end_position`, 화면 절대 좌표) 사이를 `gauge_cells`로 균등 분할하고, 각 칸 중심 픽셀이 채움 색(`ref_pixel_value`)과 완전히 같으면 칠해진 칸이다. 빈 칸 색(`gauge_empty_value`, 선택)을 정했으면 칠해지지 않은 칸은 그 색과 완전히 같아야 하고, 둘 다 아닌 칸이 하나라도 있으면 값을 알 수 없다(게이지가 사라지거나 가려지거나 페이드 중). 빈 칸 색이 없으면 채움 색이 아닌 칸은 모두 빈 칸이라, 바가 통째로 사라지면 0으로 읽힌다. 첫 칸부터 연속으로 칠해진 칸 수가 값이며, 연속이 깨지거나 칸 좌표가 캡처 밖이면 값을 알 수 없다(`None`). 시작 직후 첫 값을 읽기 전도 알 수 없다. 칸 판정은 `classify_cell`/`gauge_value_from_states` 하나를 processor와 점 위치 확인이 함께 쓴다. 빈 칸 색이 채움 색과 같으면(`gauge_colors_clash`) 실행에 로드하지 않는다. 점 위치 확인은 실행 중에는 막는다(실행 루프와 화면 스트림을 동시에 열지 않는다).
 - 게이지 첫 칸만 캡처 HUD(박스 이동·고정)로 고른다. 마지막 칸과 빈 칸 색은 작업 공간 창을 숨기고 주 화면을 한 장 찍어 덮은 정지 화면 선택 창에서 클릭 한 번으로 고른다(마지막 칸은 커서를 끝으로 가정한 측정점·판정 색을 미리 그린다). 고른 순간 측정점이 게이지처럼 보이지 않으면(`gauge_pick_issues`: 둘 다 아닌 칸·화면 밖, 첫 칸부터 연속이 아닌 채움, 칸 간격 3px 미만) 막지 않고 적용한 뒤 상태 줄에 경고한다. 캡처 HUD에 게이지 전용 동작을 넣지 않는다. 선택 창은 실행 중에는 열지 않고, 실행 시작·작업 공간 닫기 때 닫는다(정지 화면이 실행 루프의 화면을 가리지 않게). 어떤 실패에서도 작업 공간 창을 다시 보인다.
-- 게이지 조건(`gauge_conditions`)은 `_resolve_effective_states`에서 기존 조건과 AND로 판정한다. 값을 모르면 그 게이지를 쓰는 조건은 모두 거짓이다(`drop=False` 포함). 프로필에 없는 게이지를 가리키는 조건도 거짓이다. 게이지 이름은 bool 조건(`conditions`) 후보가 아니며, 복사·직접 편집으로 bool 조건이 게이지를 가리키면 그 조건은 늘 거짓이다(읽힘 여부로 판정하면 `!게이지`가 못 읽을 때 참이 된다). 알려진 한계: 게이지 조건으로 켜지는 파생 상태를 다른 이벤트가 꺼짐(`False`) 조건으로 쓰면, 게이지를 못 읽을 때 파생 상태가 거짓이라 그 조건은 참이 된다(알 수 없음을 파생 상태로 전파하지 않는다).
+- 게이지 조건(`gauge_conditions`)은 `resolve_effective_states`에서 기존 조건과 AND로 판정한다. 값을 모르면 그 게이지를 쓰는 조건은 모두 거짓이다(`drop=False` 포함). 프로필에 없는 게이지를 가리키는 조건도 거짓이다. 게이지 이름은 bool 조건(`conditions`) 후보가 아니며, 복사·직접 편집으로 bool 조건이 게이지를 가리키면 그 조건은 늘 거짓이다(읽힘 여부로 판정하면 `!게이지`가 못 읽을 때 참이 된다). 알려진 한계: 게이지 조건으로 켜지는 파생 상태를 다른 이벤트가 꺼짐(`False`) 조건으로 쓰면, 게이지를 못 읽을 때 파생 상태가 거짓이라 그 조건은 참이 된다(알 수 없음을 파생 상태로 전파하지 않는다).
 - 급감은 게이지마다 하나(`gauge_drop_window_ms`, `gauge_drop_cells`)다. 최근 창 안의 최고값(알 수 없는 프레임 제외) − 현재값 ≥ 칸 수면 참이고, 최고값이 창에서 빠질 때까지 참으로 남는다. 쿨다운이 없으므로 그동안 긴급 동작이 매 루프 다시 눌린다(합의된 동작). 회복(값 증가)은 급감이 아니다. 알 수 없는 프레임은 기록에 넣지 않지만 그 전 기록도 지우지 않으므로, 창 안에서 가려졌다가 낮은 값으로 다시 읽히면 급감이다(가려진 사이의 실제 감소를 잡기 위한 의도된 동작).
 - 게이지 값은 캡처 그룹 평가 중에 모아 두고, 한 사이클의 모든 그룹을 읽었을 때만 반영한다(`_gauge_pending` → `_commit_gauge_readings`). 값이 바뀔 때만 `on_gauge_values` 콜백을 processor 스레드에서 부르며, `RunController`가 `router.post`로 메인 스레드에 넘겨 실행 창에 보인다. 중지했거나 다른 processor로 바뀐 뒤 도착한 값은 버린다.
 - 이벤트를 실행에 로드할 수 있는지는 `EventModel.has_processor_inputs()` 하나로 판정한다. 실행 창 시작 가능 여부(`events_with_processor_inputs`), processor 로드(`_init_event_data`), 작업 공간 배지(`event_issues`)가 이 기준을 함께 쓰며 `tests/test_processor_inputs_consistency.py`가 일치를 검사한다. 영역 모드는 여기에 더해 processor가 캡처본에서 기준 영역을 잘라낼 수 있어야 로드된다.
@@ -140,14 +144,14 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 - 다중 선택 조건 표는 선택이 `BULK_MATRIX_MAX_EVENTS`(5)개 이하면 조건×이벤트 행렬(칸을 누르면 그 이벤트만 켜짐 → 꺼짐 → 없음, 칸마다 되돌리기 한 단계), 넘으면 켜짐·꺼짐·없음 개수 요약 표로 바뀐다. 이벤트마다 값이 다르거나 빠진 조건 이름은 warn 색으로 칠한다. 색은 `style.status_colors`(켜짐 ready, 꺼짐 error)를 쓴다.
 - 키나 화면이 빠진 불완전한 이벤트도 저장하고 배지로 표시한다. 실행 시 로드 단계에서 걸러진다.
 - 메인(실행) 창은 Esc로 닫지 않는다. 보조 창은 Esc로 닫는다.
-- macOS 시작/중지는 Option+Shift 고정이고 켜고 끄기만 있다. 설정 창에 키 칸이 없고, 저장된 `start_stop_key`(키·휠)는 리스너·안내·단축키 묶음 충돌 검사에 쓰지 않는다(`RunController._start_stop_key`, `_resolve_start_stop_trigger`). 끌 때 `start_stop_key`를 `DISABLED`로 쓰는 저장 형식은 Windows와 같게 유지한다.
+- macOS 시작/중지는 Option+Shift 고정이고 켜고 끄기만 있다. 설정 창에 키 칸이 없고, 저장된 `start_stop_key`(키·휠)는 리스너·안내·단축키 묶음 충돌 검사에 쓰지 않는다(`RunController.start_stop_key`, `_resolve_start_stop_trigger`). 끌 때 `start_stop_key`를 `DISABLED`로 쓰는 저장 형식은 Windows와 같게 유지한다.
 
 ## 실행 대상 프로세스
 
 - 대상 앱은 "이름 (PID)"로 고르고 PID로 식별한다. 이름만으로 비교하지 않는 이유는 같은 이름의 여러 인스턴스 중 하나를 지정하는 경우를 지키기 위해서다.
 - 목록을 다시 읽을 때의 선택 규칙은 `match_process_index` 하나다: 같은 PID가 있으면 유지, 없으면 같은 이름이 정확히 하나일 때만 새 PID로 따라감, 없거나 여럿이면 선택을 비워 시작을 막는다.
 - 목록을 다시 읽는 때: 시작 직전, 대상 목록을 열 때, 선택이 비었고 실행 중이 아닐 때 실행 창이 다시 활성화될 때, 새로고침 버튼·상태 배지의 새로고침.
-- 실행 중 대상이 앞에 없으면 processor가 1초마다 PID 생존을 확인한다(`ProcessUtils.is_process_alive`; Windows는 `os.kill`이 신호 0에도 프로세스를 죽이므로 `OpenProcess`/`GetExitCodeProcess`). 종료됐으면 `report_target_process_lost` → 메인 스레드 `follow_restarted_target`이 목록을 다시 읽고 새 PID를 processor와 `_run_pid`에 넣는다. 앱이 다시 뜰 때까지 반복한다.
+- 실행 중 대상이 앞에 없으면 processor가 1초마다 PID 생존을 확인한다(`ProcessUtils.is_process_alive`; Windows는 `os.kill`이 신호 0에도 프로세스를 죽이므로 `OpenProcess`/`GetExitCodeProcess`). 종료됐으면 `report_target_process_lost` → 메인 스레드 `follow_restarted_target`이 목록을 다시 읽고 새 PID를 processor와 `RunInputController.run_pid`에 넣는다. 앱이 다시 뜰 때까지 반복한다.
 - 저장된 대상(`app_state.json`의 `process`, 이름만)이 꺼진 채 앱을 켜면 다른 앱을 고르지 않고 선택을 비운 채 "이름 (실행 중 아님)" placeholder를 보인다. 선택이 비어 있으면 `save_state`는 저장된 이름을 덮어쓰지 않는다.
 - 알려진 한계: 같은 이름의 앱 두 개 중 지정한 쪽이 실행 중 죽고 하나만 남으면 그쪽으로 따라간다(막을지 정책 미정). 시작/중지 키가 휠이면(Windows) 옛 PID가 앞에 있어야 반응한다. 종료된 PID가 다른 프로세스에 재사용되면 따라가지 않는다.
 
@@ -164,15 +168,15 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | 변경 종류 | 필수 구현 확인 | 최소 자동 테스트 | 필요 E2E |
 | --- | --- | --- | --- |
 | 이벤트 스키마·복사 | `app/domain/models.py` (`has_processor_inputs` 포함), `app/domain/profile_events.py` (`EVENT_DIRTY_FIELD_NAMES` / `event_fingerprint`), `app/storage/profile_storage.py`, `app/presenters/workspace_events.py`·`workspace_event_editing.py`, `app/ui/workspace_detail*.py`, `app/presenters/capture_controller.py`, `app/engine/processor.py` | `test_event_data_conversion.py`, `test_event_copy_sync.py`, `test_profile_json_storage.py`, `test_event_dirty_fingerprint.py`, `test_processor_inputs_consistency.py` | 캡처·편집 또는 실행 의미가 바뀌면 앱과 프로필, 실제 실행 |
-| 게이지 | `app/domain/models.py` (`GaugeCondition`, `is_gauge`, `has_processor_inputs`), `app/domain/gauge.py`, `app/domain/profile_events.py`, `app/storage/profile_storage.py`, `app/domain/run_composition.py`, `app/engine/processor.py` (`_gauge_event_data`, `_read_gauge`, `_commit_gauge_readings`), `app/presenters/workspace_gauge.py`, `app/ui/workspace_detail.py`·`workspace_detail_gauge.py`, `app/presenters/run_controller.py` (`report_gauge_values`), `app/ui/main_window.py` | `test_gauge.py`, `test_processor_gauge.py`, `test_profile_json_storage.py`, `test_workspace_model.py`, `test_qt_workspace.py`, `test_run_controller.py` | 실제 실행 7 |
+| 게이지 | `app/domain/models.py` (`GaugeCondition`, `is_gauge`, `has_processor_inputs`), `app/domain/gauge.py`, `app/domain/profile_events.py`, `app/storage/profile_storage.py`, `app/domain/run_composition.py`, `app/engine/processor.py` (`_gauge_event_data`, `_read_gauge`, `_commit_gauge_readings`), `app/engine/cycle_decision.py` (`gauge_conditions_match`), `app/presenters/workspace_gauge.py`, `app/ui/workspace_detail.py`·`workspace_detail_gauge.py`, `app/presenters/run_controller.py` (`report_gauge_values`), `app/ui/main_window.py` | `test_gauge.py`, `test_processor_gauge.py`, `test_profile_json_storage.py`, `test_workspace_model.py`, `test_qt_workspace.py`, `test_run_controller.py` | 실제 실행 7 |
 | 작업 공간 목록·순서 | `app/domain/profile_events.py`, `app/domain/display_text.py`, `app/presenters/workspace_events.py`, `app/ui/workspace_tree.py`, `app/ui/workspace.py` | `test_workspace_order.py`, `test_workspace_model.py`, `test_display_text.py`, `test_qt_workspace.py` | 앱과 프로필, 조건·그룹과 그래프 |
 | 설정 | `UserSettings` (incl. `notification_sound_pack`, `runtime_toggle_sound_pack`, `runtime_toggle_sound_enabled`), `app/storage/settings_storage.py`, `app/presenters/settings_form.py`, `app/ui/settings_dialog.py`, `app/utils/sounds.py` / `notification_sound_packs.py`, 설정 소비 경로 | `test_settings_storage.py`, `test_settings_form.py`, `test_qt_settings_dialog.py`, `test_notification_sound_packs.py`, `test_keystroke_sounds.py` | 표시·재시작 복원·실행 동작이 바뀌면 설정과 복원 |
-| runtime toggle(단축키 묶음) | 모델·저장 필드, `app/domain/runtime_toggle.py`, `app/ui/workspace_panels.py`, `app/ui/workspace_detail.py`·`workspace_detail_bulk.py`, `app/presenters/run_controller.py`·`run_input.py`·`run_readiness.py`, `app/engine/processor.py` | `test_profile_json_storage.py`, `test_resolve_effective_states.py`, `test_condition_and_core_logic.py`, `test_run_controller.py` | 실제 실행; Windows system/hotkey 변경은 Windows 필수 |
+| runtime toggle(단축키 묶음) | 모델·저장 필드, `app/domain/runtime_toggle.py`, `app/ui/workspace_panels.py`, `app/ui/workspace_detail.py`·`workspace_detail_bulk.py`, `app/presenters/run_controller.py`·`run_input.py`·`run_readiness.py`, `app/engine/processor.py`·`cycle_decision.py` | `test_profile_json_storage.py`, `test_resolve_effective_states.py`, `test_cycle_decision.py`, `test_condition_and_core_logic.py`, `test_run_controller.py` | 실제 실행; Windows system/hotkey 변경은 Windows 필수 |
 | 프로필 경로·저장 | `app/storage/profile_storage.py`, `app/storage/profile_display.py`, `app/ui/main_window.py`, `app/presenters/workspace_catalog.py`·`workspace_state.py` | `test_profile_json_storage.py`, `test_profile_display.py`, `test_qt_main_window.py`, `test_workspace_model.py` | 앱과 프로필 |
 | 캡처 UI | `app/engine/capturer.py`, `app/engine/capture_session.py`, `app/domain/capture_geometry.py`, `app/domain/capture_render.py`, `app/domain/event_editing.py`, `app/presenters/capture_controller.py`, `app/ui/capture_hud.py`, `app/ui/capture_border.py`, `app/ui/workspace_detail_screen.py`, processor 입력 형식 | `test_capturer.py`, `test_capture_session.py`, `test_capture_geometry.py`, `test_capture_controller.py`, `test_qt_capture_hud.py`, `test_event_editing.py`, `test_extract_roi_and_capture.py` | 앱과 프로필, 실제 화면 캡처 |
 | 실행 대상 프로세스 | `app/presenters/run_support.py` (`match_process_index`), `app/presenters/run_controller.py` (`follow_restarted_target`, `save_state`), `app/ui/main_window.py` (`refresh_processes`, `_restore_state`), `app/engine/processor.py` (`_check_target_alive`), `app/platform/system.py` (`ProcessCollector`, `ProcessUtils`) | `test_run_controller.py`, `test_qt_main_window.py`, `test_processor_key_execution.py`, `test_keystroke_utils.py` | 실제 실행 6, 설정과 복원 4; Windows 변경은 Windows 필수 |
 | OS listener·권한 | `app/platform/input_router.py`, `app/platform/global_input.py`, `app/ui/dispatcher.py`, `app/presenters/run_input.py`·`run_controller.py`, `app/platform/system.py`, 관련 설정과 main-thread UI 갱신 | `test_input_router.py`, `test_run_controller.py`, `test_mac_key_poll.py`, `test_keystroke_utils.py` | 실제 실행; 변경 대상 OS에서 수행하고 Windows system/hotkey 변경은 Windows 필수 |
-| 키 입력 주입 | `app/platform/key_injector.py` (`KeySimulator`), `app/engine/processor.py` (`ModificationKeyHandler`, `_press_key_async`) | `test_key_injector.py`, `test_processor_key_execution.py`, `test_modification_key_handler.py` | 실제 실행; Windows `SendInput` 변경은 Windows 필수 |
+| 키 입력 주입 | `app/platform/key_injector.py` (`KeySimulator`), `app/engine/processor.py` (`_press_key_async`), `app/engine/modification_keys.py` (`ModificationKeyHandler`) | `test_key_injector.py`, `test_processor_key_execution.py`, `test_modification_key_handler.py` | 실제 실행; Windows `SendInput` 변경은 Windows 필수 |
 
 ## 테스트·검증 규칙
 
