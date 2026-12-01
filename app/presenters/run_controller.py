@@ -18,8 +18,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NotRequired, Protocol, TypedDict, cast
 
-import pynput.keyboard
-import pynput.mouse
 from loguru import logger
 
 from app.domain.models import EventModel, ProfileModel, UserSettings
@@ -42,6 +40,12 @@ from app.domain.runtime_toggle import (
 from app.domain.gauge import gauge_value_text
 from app.domain.run_composition import NAMESPACE_SEP
 from app.engine.processor import GaugeReading, KeystrokeProcessor
+from app.platform.global_input import (
+    ALT_KEYS,
+    SHIFT_KEYS,
+    keyboard_listener,
+    mouse_listener,
+)
 from app.platform.input_router import InputListener, InputRouter
 from app.platform.mac_hotkey_tap import MacHotkeyTapListener
 from app.platform.mac_key_poll import MacKeyPollListener
@@ -756,7 +760,7 @@ class RunController:
         if key.startswith("W_"):
             self.start_stop_mouse_listener = cast(
                 InputListener,
-                pynput.mouse.Listener(
+                mouse_listener(
                     on_scroll=lambda x, y, dx, dy: self.router.post(
                         lambda: self.on_mouse_scroll(x, y, dx, dy)
                     )
@@ -777,7 +781,7 @@ class RunController:
         if should_listen_keyboard and not use_mac_hotkeys:
             self.keyboard_listener = cast(
                 InputListener,
-                pynput.keyboard.Listener(
+                keyboard_listener(
                     on_press=lambda key: self.router.post(
                         lambda: self.on_key_press(key)
                     ),
@@ -799,7 +803,7 @@ class RunController:
             return
         self.runtime_toggle_mouse_listener = cast(
             InputListener,
-            pynput.mouse.Listener(
+            mouse_listener(
                 on_scroll=lambda x, y, dx, dy: self.router.post(
                     lambda: self.on_runtime_toggle_mouse_scroll(x, y, dx, dy)
                 ),
@@ -828,9 +832,9 @@ class RunController:
 
     def on_key_press(self, key: object) -> None:
         now = time.time()
-        if key in (pynput.keyboard.Key.alt_l, pynput.keyboard.Key.alt_r):
+        if key in ALT_KEYS:
             self.alt_pressed = True
-        if key in (pynput.keyboard.Key.shift_l, pynput.keyboard.Key.shift_r):
+        if key in SHIFT_KEYS:
             self.shift_pressed = True
         if (
             platform.system() == "Windows"
@@ -853,9 +857,9 @@ class RunController:
             self.toggle_start_stop()
 
     def on_key_release(self, key: object) -> None:
-        if key in (pynput.keyboard.Key.alt_l, pynput.keyboard.Key.alt_r):
+        if key in ALT_KEYS:
             self.alt_pressed = False
-        if key in (pynput.keyboard.Key.shift_l, pynput.keyboard.Key.shift_r):
+        if key in SHIFT_KEYS:
             self.shift_pressed = False
 
     def should_toggle_start_stop(self, key_str: str) -> bool:

@@ -4,11 +4,11 @@
 
 ## 모듈 경계
 
-UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` → `engine`·`platform`·`storage` → `domain`이다. Qt 위젯 파일에는 표시와 입력 전달만 두고, 재사용할 계산·검증·상태 경계는 `ui` 밖(주로 `presenters`)에 둔다. presenter는 UI가 구현하는 Host/View 프로토콜만 알고 Qt를 모른다. `tests/test_import_conventions.py`가 다음을 강제한다.
+UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` → `engine` → `platform` → `domain` → `utils`이고, `storage`는 `presenters` 아래에서 `domain`·`utils`만 쓴다. `ui`는 하위 패키지를 직접 써도 되고, `utils`는 `app.*`을 import하지 않는 최하위 공용 패키지다. Qt 위젯 파일에는 표시와 입력 전달만 두고, 재사용할 계산·검증·상태 경계는 `ui` 밖(주로 `presenters`)에 둔다. presenter는 UI가 구현하는 Host/View 프로토콜만 알고 Qt를 모른다. `tests/test_import_conventions.py`가 다음을 강제한다.
 
 - `tkinter`는 어디서도 import하지 않는다. `PySide6`는 `app/ui/**`에서만 import한다.
-- `app/domain`은 `app.engine`·`app.platform`·`app.storage`·`app.ui`와 OS 모듈(Quartz, AppKit, ApplicationServices, ScreenCaptureKit, objc, win32*, mss, pynput, ctypes)을 import하지 않는다.
-- `app/engine`·`app/platform`·`app/presenters`·`app/storage`·`app/utils`는 `app.ui`를 import하지 않는다.
+- 패키지는 자기 패키지와 다음 `app` 패키지만 import한다(`ALLOWED_APP_PACKAGE_IMPORTS`): `domain` → `utils`, `utils` → 없음, `platform` → `domain`·`utils`, `storage` → `domain`·`utils`, `engine` → `domain`·`platform`·`utils`, `presenters` → `domain`·`engine`·`platform`·`storage`·`utils`, `ui` → 모두.
+- OS 모듈(Quartz, AppKit, ApplicationServices, ScreenCaptureKit, objc, win32*, pywintypes*, mss, pynput, ctypes)은 `app/platform`·`app/engine`·`app/ui`에서만 import한다. `app/domain`·`app/presenters`·`app/storage`·`app/utils`는 `app/platform`을 거친다.
 - 문자열 리터럴로 부르는 `importlib.import_module("X")`·`__import__("X")`도 import로 검사한다. 모듈 이름을 변수로 받는 동적 import는 `app/platform/system.py`·`app/engine/screen_backend.py`에서만 허용한다(`NON_LITERAL_DYNAMIC_IMPORT_ALLOWLIST`).
 
 | 경로 | 책임 |
@@ -41,6 +41,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/platform/keys.py` | `KeyUtils`(`KeyCodes` 상속): 실제 키 눌림 상태 조회(Quartz/`GetAsyncKeyState`) |
 | `app/platform/key_injector.py` | `KeySimulator`: OS 키 입력 주입(Windows `SendInput`, macOS Quartz `CGEventPost`) |
 | `app/platform/system.py` | 모니터·프로세스·macOS 권한·App Nap·Windows AppUserModelID(작업 표시줄 아이콘) 등 OS 서비스 |
+| `app/platform/global_input.py` | pynput 전역 키보드·마우스 리스너 생성과 Alt·Shift 키 값(`run_controller`용) |
 | `app/platform/mac_hotkey_tap.py`, `app/platform/mac_key_poll.py` | macOS 전역 단축키 CGEventTap과 폴링 폴백 |
 | `app/storage/app_state.py` | `app_state.json`(최근 선택·창 위치) 읽기·쓰기 |
 | `app/presenters/workspace_model.py` | 작업 공간 상태와 동작: 프로필·실행 세트 CRUD, 이벤트 편집, 되돌리기, 자동 저장, 실행 중 편집 정책 |

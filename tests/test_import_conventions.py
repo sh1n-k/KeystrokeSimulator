@@ -71,7 +71,19 @@ OS_SERVICE_MODULES = {
     "objc",
     "pynput",
 }
-DOMAIN_FORBIDDEN_APP_PACKAGES = ("app.engine", "app.platform", "app.storage", "app.ui")
+APP_PACKAGES = ("domain", "engine", "platform", "presenters", "storage", "ui", "utils")
+# 패키지별로 import해도 되는 다른 app 패키지. 자기 패키지는 항상 허용한다.
+ALLOWED_APP_PACKAGE_IMPORTS = {
+    "domain": {"utils"},
+    "utils": set(),
+    "platform": {"domain", "utils"},
+    "storage": {"domain", "utils"},
+    "engine": {"domain", "platform", "utils"},
+    "presenters": {"domain", "engine", "platform", "storage", "utils"},
+    "ui": set(APP_PACKAGES),
+}
+# OS 모듈(OS_SERVICE_MODULES, win32*, pywintypes*)을 import하면 안 되는 패키지.
+OS_MODULE_FORBIDDEN_PACKAGES = ("domain", "presenters", "storage", "utils")
 
 
 def _app_python_files(package: str | None = None) -> list[Path]:
@@ -181,6 +193,15 @@ def _is_os_service_module(module: str) -> bool:
     return root in OS_SERVICE_MODULES or root.startswith(("win32", "pywintypes"))
 
 
+def _forbidden_app_package_import(package: str) -> Callable[[str], bool]:
+    allowed = ALLOWED_APP_PACKAGE_IMPORTS[package] | {package}
+    return lambda module: any(
+        _is_under(module, f"app.{other}")
+        for other in APP_PACKAGES
+        if other not in allowed
+    )
+
+
 def _boundary_violations(
     files: list[Path], forbidden: Callable[[str], bool]
 ) -> list[str]:
@@ -246,36 +267,33 @@ class TestPackageBoundaries(unittest.TestCase):
             + "\n".join(violations),
         )
 
-    def test_domain_has_no_os_ui_or_io_layer_imports(self):
-        def forbidden(module: str) -> bool:
-            return (
-                any(_is_under(module, pkg) for pkg in DOMAIN_FORBIDDEN_APP_PACKAGES)
-                or _is_os_service_module(module)
-                or module.split(".", 1)[0] in GUI_TOOLKIT_MODULES
+    def test_app_packages_import_only_allowed_app_packages(self):
+        violations = [
+            violation
+            for package in APP_PACKAGES
+            for violation in _boundary_violations(
+                _app_python_files(package), _forbidden_app_package_import(package)
             )
-
-        violations = _boundary_violations(_app_python_files("domain"), forbidden)
+        ]
         self.assertEqual(
             violations,
             [],
-            "app/domain must stay free of engine/platform/storage/ui and OS "
-            "modules:\n" + "\n".join(violations),
+            "app packages may only import packages listed in "
+            "ALLOWED_APP_PACKAGE_IMPORTS:\n" + "\n".join(violations),
         )
 
-    def test_non_ui_packages_do_not_import_ui(self):
+    def test_os_modules_are_not_imported_outside_platform_engine_ui(self):
         files = [
             path
-            for package in ("engine", "platform", "presenters", "storage", "utils")
+            for package in OS_MODULE_FORBIDDEN_PACKAGES
             for path in _app_python_files(package)
         ]
-        violations = _boundary_violations(
-            files, lambda module: _is_under(module, "app.ui")
-        )
+        violations = _boundary_violations(files, _is_os_service_module)
         self.assertEqual(
             violations,
             [],
-            "engine/platform/presenters/storage/utils must not import app.ui:\n"
-            + "\n".join(violations),
+            "domain/presenters/storage/utils must not import OS modules "
+            "(use app/platform):\n" + "\n".join(violations),
         )
 
     def test_non_literal_dynamic_imports_are_allowlisted(self):
