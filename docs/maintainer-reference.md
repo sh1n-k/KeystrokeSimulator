@@ -16,7 +16,10 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/__main__.py` | GUI 진입점(`app.ui.application.main`) |
 | `app/ui/application.py` | `QApplication` 생성, 앱 아이콘(`app/ui/assets/app_icon.svg`) 적용, 로그·예외 훅, 스타일 적용, SIGINT/SIGTERM 종료 |
 | `app/ui/main_window.py` | 실행 창(대상 앱·실행·수정키 콤보, 상태 배지, 시작 버튼, ⚙ 메뉴) |
-| `app/presenters/run_controller.py` | 실행 상태와 입력 동작 조정: listener 연결, 시작/중지, runtime toggle, 준비 상태, 상태 저장 |
+| `app/presenters/run_controller.py` | `RunController`: 설정·실행 대상 표시, 실행 구성, runtime toggle 세션, 시작/중지, 대상 재시작 추적, 게이지 값 전달, 상태 저장. 아래 두 mixin을 상속한다 |
+| `app/presenters/run_support.py` | 실행 창 공용 타입(`Readiness`, `RunSelection`, `RunHost`, `StatusAction`)과 순수 helper: 대상 프로세스 매칭(`match_process_index`), 실행 가능 이벤트, 게이지 값 표시, legacy 실행 프로필 마이그레이션 |
+| `app/presenters/run_readiness.py` | `RunReadinessMixin`: 준비 상태(`readiness`), 시작/중지 키(`_start_stop_key`), 단축키 안내 문구 |
+| `app/presenters/run_input.py` | `RunInputMixin`: OS listener 연결·해제, 시작/중지·단축키 묶음 trigger 판정, macOS hotkey tap·폴링 폴백, 마우스 휠·버튼 |
 | `app/platform/input_router.py` | OS listener 수명, App Nap 응답성 유지, `Dispatcher` 프로토콜(start/post/stop)로 메인 스레드 전달 |
 | `app/ui/dispatcher.py` | Qt `Dispatcher`: Signal + QueuedConnection으로 메인 스레드 실행, `stop` 시 세대 번호로 남은 동작 폐기 |
 | `app/engine/processor.py` | capture → match → condition → group priority → keystroke 처리 |
@@ -41,13 +44,22 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/platform/keys.py` | `KeyUtils`(`KeyCodes` 상속): 실제 키 눌림 상태 조회(Quartz/`GetAsyncKeyState`) |
 | `app/platform/key_injector.py` | `KeySimulator`: OS 키 입력 주입(Windows `SendInput`, macOS Quartz `CGEventPost`) |
 | `app/platform/system.py` | 모니터·프로세스·macOS 권한·App Nap·Windows AppUserModelID(작업 표시줄 아이콘) 등 OS 서비스 |
-| `app/platform/global_input.py` | pynput 전역 키보드·마우스 리스너 생성과 Alt·Shift 키 값(`run_controller`용) |
+| `app/platform/global_input.py` | pynput 전역 키보드·마우스 리스너 생성과 Alt·Shift 키 값(`run_input`용) |
 | `app/platform/mac_hotkey_tap.py`, `app/platform/mac_key_poll.py` | macOS 전역 단축키 CGEventTap과 폴링 폴백 |
 | `app/storage/app_state.py` | `app_state.json`(최근 선택·창 위치) 읽기·쓰기 |
-| `app/presenters/workspace_model.py` | 작업 공간 상태와 동작: 프로필·실행 세트 CRUD, 이벤트 편집, 되돌리기, 자동 저장, 실행 중 편집 정책 |
+| `app/presenters/workspace_model.py` | `WorkspaceModel`: 아래 기반 클래스를 합친 작업 공간 상태와 동작. UI는 이 클래스와 `WorkspaceError`(`workspace_state`)·`BulkAction`(`workspace_events`)을 쓴다 |
+| `app/presenters/workspace_state.py` | `WorkspaceState`: 공통 상태, `WorkspaceView`·`WorkspaceError`, 실행 중 편집 정책(`guard_running`), 되돌리기, 자동 저장(`_changed`·`_save`) |
+| `app/presenters/workspace_catalog.py` | `WorkspaceCatalog`: 프로필·실행 세트 목록·열기·CRUD, 실행 세트 구성, 프로필 헤더·실행 옵션 |
+| `app/presenters/workspace_events.py` | `WorkspaceEvents`·`BulkAction`: 이벤트 추가·복사·삭제, 일괄 동작·일괄 조건, 순서·정렬, 그룹, 다른 프로필로 복사 |
+| `app/presenters/workspace_event_editing.py` | `WorkspaceEventEditing`: 단일 이벤트 필드, 조건, 타이밍·매칭 방식, 캡처 적용·화면 지우기 |
+| `app/presenters/workspace_gauge.py` | `WorkspaceGauge`: 게이지 편집(칸 수·끝점·빈 칸 색·급감), 점 위치 확인, 게이지 조건 |
 | `app/ui/workspace.py` | 작업 공간 창(사이드바·목록·상세·그래프 탭 배치) |
 | `app/ui/workspace_tree.py` | 가운데 목록: 상태/동작 묶음, 드래그 순서 |
-| `app/ui/workspace_detail.py` | 오른쪽 상세 패널: 이벤트 편집, 조건 추가, HUD 캡처 연결, 다중 선택 일괄 동작(사용·단축키 묶음·그룹·조건 추가/변경/제거, 조건 행렬·요약 표) |
+| `app/ui/workspace_detail.py` | 오른쪽 상세 패널 `EventDetailPanel`: 기본 편집기(이름·종류·키·그룹·사용·단축키 묶음), 조건 표·추가, 표시 갱신. 아래 섹션 mixin을 상속한다 |
+| `app/ui/workspace_detail_base.py` | `DetailPanelBase`(시그널, 섹션 공용 속성 타입), `PANEL_WIDTH`, 공용 위젯 helper |
+| `app/ui/workspace_detail_screen.py` | `ScreenSectionMixin`: 화면 지정 미리보기·지우기, HUD 캡처 연결(`open_capture`), 고급 설정(타이밍·반전·모드·영역 크기) |
+| `app/ui/workspace_detail_gauge.py` | `GaugeSectionMixin`: 게이지 편집·게이지 조건, 점 위치 확인, 정지 화면 선택 창 |
+| `app/ui/workspace_detail_bulk.py` | `BulkSectionMixin`: 다중 선택 일괄 동작(사용·단축키 묶음·그룹·조건 추가/변경/제거, 조건 행렬·요약 표) |
 | `app/ui/workspace_panels.py` | 사이드바, 프로필 헤더(이름·즐겨찾기), 실행 옵션(단축키 묶음), 실행 세트 편집, 그래프 보기 |
 | `app/presenters/workspace_sidebar.py` | 사이드바 항목 종류와 항목별 동작 목록(Quick 이름 변경·삭제 없음) |
 | `app/presenters/quick_capture.py` | 빠른 이벤트를 Quick 프로필 뒤에 자동 번호로 추가 |
@@ -150,15 +162,15 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 
 | 변경 종류 | 필수 구현 확인 | 최소 자동 테스트 | 필요 E2E |
 | --- | --- | --- | --- |
-| 이벤트 스키마·복사 | `app/domain/models.py` (`has_processor_inputs` 포함), `app/domain/profile_events.py` (`EVENT_DIRTY_FIELD_NAMES` / `event_fingerprint`), `app/storage/profile_storage.py`, `app/presenters/workspace_model.py`, `app/ui/workspace_detail.py`, `app/presenters/capture_controller.py`, `app/engine/processor.py` | `test_event_data_conversion.py`, `test_event_copy_sync.py`, `test_profile_json_storage.py`, `test_event_dirty_fingerprint.py`, `test_processor_inputs_consistency.py` | 캡처·편집 또는 실행 의미가 바뀌면 앱과 프로필, 실제 실행 |
-| 게이지 | `app/domain/models.py` (`GaugeCondition`, `is_gauge`, `has_processor_inputs`), `app/domain/gauge.py`, `app/domain/profile_events.py`, `app/storage/profile_storage.py`, `app/domain/run_composition.py`, `app/engine/processor.py` (`_gauge_event_data`, `_read_gauge`, `_commit_gauge_readings`), `app/presenters/workspace_model.py`, `app/ui/workspace_detail.py`, `app/presenters/run_controller.py` (`report_gauge_values`), `app/ui/main_window.py` | `test_gauge.py`, `test_processor_gauge.py`, `test_profile_json_storage.py`, `test_workspace_model.py`, `test_qt_workspace.py`, `test_run_controller.py` | 실제 실행 7 |
-| 작업 공간 목록·순서 | `app/domain/profile_events.py`, `app/domain/display_text.py`, `app/presenters/workspace_model.py`, `app/ui/workspace_tree.py`, `app/ui/workspace.py` | `test_workspace_order.py`, `test_workspace_model.py`, `test_display_text.py`, `test_qt_workspace.py` | 앱과 프로필, 조건·그룹과 그래프 |
+| 이벤트 스키마·복사 | `app/domain/models.py` (`has_processor_inputs` 포함), `app/domain/profile_events.py` (`EVENT_DIRTY_FIELD_NAMES` / `event_fingerprint`), `app/storage/profile_storage.py`, `app/presenters/workspace_events.py`·`workspace_event_editing.py`, `app/ui/workspace_detail*.py`, `app/presenters/capture_controller.py`, `app/engine/processor.py` | `test_event_data_conversion.py`, `test_event_copy_sync.py`, `test_profile_json_storage.py`, `test_event_dirty_fingerprint.py`, `test_processor_inputs_consistency.py` | 캡처·편집 또는 실행 의미가 바뀌면 앱과 프로필, 실제 실행 |
+| 게이지 | `app/domain/models.py` (`GaugeCondition`, `is_gauge`, `has_processor_inputs`), `app/domain/gauge.py`, `app/domain/profile_events.py`, `app/storage/profile_storage.py`, `app/domain/run_composition.py`, `app/engine/processor.py` (`_gauge_event_data`, `_read_gauge`, `_commit_gauge_readings`), `app/presenters/workspace_gauge.py`, `app/ui/workspace_detail.py`·`workspace_detail_gauge.py`, `app/presenters/run_controller.py` (`report_gauge_values`), `app/ui/main_window.py` | `test_gauge.py`, `test_processor_gauge.py`, `test_profile_json_storage.py`, `test_workspace_model.py`, `test_qt_workspace.py`, `test_run_controller.py` | 실제 실행 7 |
+| 작업 공간 목록·순서 | `app/domain/profile_events.py`, `app/domain/display_text.py`, `app/presenters/workspace_events.py`, `app/ui/workspace_tree.py`, `app/ui/workspace.py` | `test_workspace_order.py`, `test_workspace_model.py`, `test_display_text.py`, `test_qt_workspace.py` | 앱과 프로필, 조건·그룹과 그래프 |
 | 설정 | `UserSettings` (incl. `notification_sound_pack`, `runtime_toggle_sound_pack`, `runtime_toggle_sound_enabled`), `app/storage/settings_storage.py`, `app/presenters/settings_form.py`, `app/ui/settings_dialog.py`, `app/utils/sounds.py` / `notification_sound_packs.py`, 설정 소비 경로 | `test_settings_storage.py`, `test_settings_form.py`, `test_qt_settings_dialog.py`, `test_notification_sound_packs.py`, `test_keystroke_sounds.py` | 표시·재시작 복원·실행 동작이 바뀌면 설정과 복원 |
-| runtime toggle(단축키 묶음) | 모델·저장 필드, `app/domain/runtime_toggle.py`, `app/ui/workspace_panels.py`, `app/ui/workspace_detail.py`, `app/presenters/run_controller.py`, `app/engine/processor.py` | `test_profile_json_storage.py`, `test_resolve_effective_states.py`, `test_condition_and_core_logic.py`, `test_run_controller.py` | 실제 실행; Windows system/hotkey 변경은 Windows 필수 |
-| 프로필 경로·저장 | `app/storage/profile_storage.py`, `app/storage/profile_display.py`, `app/ui/main_window.py`, `app/presenters/workspace_model.py` | `test_profile_json_storage.py`, `test_profile_display.py`, `test_qt_main_window.py`, `test_workspace_model.py` | 앱과 프로필 |
-| 캡처 UI | `app/engine/capturer.py`, `app/engine/capture_session.py`, `app/domain/capture_geometry.py`, `app/domain/capture_render.py`, `app/domain/event_editing.py`, `app/presenters/capture_controller.py`, `app/ui/capture_hud.py`, `app/ui/capture_border.py`, `app/ui/workspace_detail.py`, processor 입력 형식 | `test_capturer.py`, `test_capture_session.py`, `test_capture_geometry.py`, `test_capture_controller.py`, `test_qt_capture_hud.py`, `test_event_editing.py`, `test_extract_roi_and_capture.py` | 앱과 프로필, 실제 화면 캡처 |
-| 실행 대상 프로세스 | `app/presenters/run_controller.py` (`match_process_index`, `follow_restarted_target`, `save_state`), `app/ui/main_window.py` (`refresh_processes`, `_restore_state`), `app/engine/processor.py` (`_check_target_alive`), `app/platform/system.py` (`ProcessCollector`, `ProcessUtils`) | `test_run_controller.py`, `test_qt_main_window.py`, `test_processor_key_execution.py`, `test_keystroke_utils.py` | 실제 실행 6, 설정과 복원 4; Windows 변경은 Windows 필수 |
-| OS listener·권한 | `app/platform/input_router.py`, `app/platform/global_input.py`, `app/ui/dispatcher.py`, `app/presenters/run_controller.py`, `app/platform/system.py`, 관련 설정과 main-thread UI 갱신 | `test_input_router.py`, `test_run_controller.py`, `test_mac_key_poll.py`, `test_keystroke_utils.py` | 실제 실행; 변경 대상 OS에서 수행하고 Windows system/hotkey 변경은 Windows 필수 |
+| runtime toggle(단축키 묶음) | 모델·저장 필드, `app/domain/runtime_toggle.py`, `app/ui/workspace_panels.py`, `app/ui/workspace_detail.py`·`workspace_detail_bulk.py`, `app/presenters/run_controller.py`·`run_input.py`·`run_readiness.py`, `app/engine/processor.py` | `test_profile_json_storage.py`, `test_resolve_effective_states.py`, `test_condition_and_core_logic.py`, `test_run_controller.py` | 실제 실행; Windows system/hotkey 변경은 Windows 필수 |
+| 프로필 경로·저장 | `app/storage/profile_storage.py`, `app/storage/profile_display.py`, `app/ui/main_window.py`, `app/presenters/workspace_catalog.py`·`workspace_state.py` | `test_profile_json_storage.py`, `test_profile_display.py`, `test_qt_main_window.py`, `test_workspace_model.py` | 앱과 프로필 |
+| 캡처 UI | `app/engine/capturer.py`, `app/engine/capture_session.py`, `app/domain/capture_geometry.py`, `app/domain/capture_render.py`, `app/domain/event_editing.py`, `app/presenters/capture_controller.py`, `app/ui/capture_hud.py`, `app/ui/capture_border.py`, `app/ui/workspace_detail_screen.py`, processor 입력 형식 | `test_capturer.py`, `test_capture_session.py`, `test_capture_geometry.py`, `test_capture_controller.py`, `test_qt_capture_hud.py`, `test_event_editing.py`, `test_extract_roi_and_capture.py` | 앱과 프로필, 실제 화면 캡처 |
+| 실행 대상 프로세스 | `app/presenters/run_support.py` (`match_process_index`), `app/presenters/run_controller.py` (`follow_restarted_target`, `save_state`), `app/ui/main_window.py` (`refresh_processes`, `_restore_state`), `app/engine/processor.py` (`_check_target_alive`), `app/platform/system.py` (`ProcessCollector`, `ProcessUtils`) | `test_run_controller.py`, `test_qt_main_window.py`, `test_processor_key_execution.py`, `test_keystroke_utils.py` | 실제 실행 6, 설정과 복원 4; Windows 변경은 Windows 필수 |
+| OS listener·권한 | `app/platform/input_router.py`, `app/platform/global_input.py`, `app/ui/dispatcher.py`, `app/presenters/run_input.py`·`run_controller.py`, `app/platform/system.py`, 관련 설정과 main-thread UI 갱신 | `test_input_router.py`, `test_run_controller.py`, `test_mac_key_poll.py`, `test_keystroke_utils.py` | 실제 실행; 변경 대상 OS에서 수행하고 Windows system/hotkey 변경은 Windows 필수 |
 | 키 입력 주입 | `app/platform/key_injector.py` (`KeySimulator`), `app/engine/processor.py` (`ModificationKeyHandler`, `_press_key_async`) | `test_key_injector.py`, `test_processor_key_execution.py`, `test_modification_key_handler.py` | 실제 실행; Windows `SendInput` 변경은 Windows 필수 |
 
 ## 테스트·검증 규칙
