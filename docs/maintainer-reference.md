@@ -15,10 +15,12 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | --- | --- |
 | `app/__main__.py` | GUI 진입점(`app.ui.application.main`) |
 | `app/ui/application.py` | `QApplication` 생성, 앱 아이콘(`app/ui/assets/app_icon.svg`) 적용, 로그·예외 훅, 스타일 적용, SIGINT/SIGTERM 종료 |
-| `app/ui/main_window.py` | 실행 창(대상 앱·실행·수정키 콤보, 상태 배지, 시작 버튼, ⚙ 메뉴) |
+| `app/ui/main_window.py` | 실행 창(대상 앱·실행·수정키 콤보, 상태 배지, 시작 버튼, ⚙ 메뉴). ⚙ "연습 화면…"은 연습 화면을 별도 프로세스(`python -m app.ui.practice_screen`)로 띄우고, 대상 목록에 나타나면 PID로 골라 실행 대상으로 둔다 |
+| `app/ui/practice_screen.py` | 연습 화면 `PracticeWindow`: 색 패치 3개·10칸 게이지(버튼·stdin 명령으로만 변경), 받은 키 목록·선택적 JSONL 로그·캡처 좌표 내보내기. 앱과 같은 프로세스에 띄우지 않는다(실행 대상 PID가 앱 자신이 되면 전역 단축키 listener가 주입 키를 받는다). stdin이 닫히면 닫힌다 |
+| `app/presenters/practice_screen.py` | 연습 화면 상태(`PracticeState`)·stdin 명령(`parse_command`·`apply_command`)·키 로그 줄(`LogEntry`·`log_line`). E2E 스모크도 같은 형식을 쓴다 |
 | `app/presenters/run_controller.py` | `RunController`: 설정·실행 대상 표시, 실행 구성, runtime toggle 세션, 시작/중지, 대상 재시작 추적, 게이지 값 전달, 상태 저장. `RunReadinessMixin`(공통 상태 `RunState` 상속)을 상속하고, 전역 입력 처리는 합성 객체 `input`(`RunInputController`)에 맡긴다 |
 | `app/presenters/run_state.py` | `RunState`: `RunController`와 `RunReadinessMixin`이 함께 쓰는 실행 상태 속성 초기화(`__init__`). 입력 쪽 상태는 `RunInputController`가 갖는다 |
-| `app/presenters/run_support.py` | 실행 창 공용 타입(`Readiness`, `RunSelection`, `RunHost`, `StatusAction`)과 순수 helper: 대상 프로세스 매칭(`match_process_index`), 실행 가능 이벤트, 게이지 값 표시, legacy 실행 프로필 마이그레이션 |
+| `app/presenters/run_support.py` | 실행 창 공용 타입(`Readiness`, `RunSelection`, `RunHost`, `StatusAction`)과 순수 helper: 대상 프로세스 매칭(`match_process_index`, `process_index_for_pid`), 실행 가능 이벤트, 게이지 값 표시, legacy 실행 프로필 마이그레이션 |
 | `app/presenters/run_readiness.py` | `RunReadinessMixin`: 준비 상태(`readiness`), 시작/중지 키(`start_stop_key`), 단축키 안내 문구 |
 | `app/presenters/run_input.py` | `RunInputController`(`RunController.input`, 합성): OS listener 연결·해제, 시작/중지·단축키 묶음 trigger 판정, macOS hotkey tap·폴링 폴백, 마우스 휠·버튼. 입력 쪽 상태(listener, 키 상태, 디바운스 시각, 실행 대상 `run_pid`)를 갖고, 실행 쪽은 `RunInputOwner` 프로토콜(설정·실행 상태 조회, 시작/중지·단축키 묶음 토글)로만 본다 |
 | `app/platform/input_router.py` | OS listener 수명, App Nap 응답성 유지, `Dispatcher` 프로토콜(start/post/stop)로 메인 스레드 전달 |
@@ -177,7 +179,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | 실행 대상 프로세스 | `app/presenters/run_support.py` (`match_process_index`), `app/presenters/run_controller.py` (`follow_restarted_target`, `save_state`), `app/ui/main_window.py` (`refresh_processes`, `_restore_state`), `app/engine/processor.py` (`_check_target_alive`), `app/platform/system.py` (`ProcessCollector`, `ProcessUtils`) | `test_run_controller.py`, `test_qt_main_window.py`, `test_processor_key_execution.py`, `test_keystroke_utils.py` | 실제 실행 6, 설정과 복원 4; Windows 변경은 Windows 필수 |
 | OS listener·권한 | `app/platform/input_router.py`, `app/platform/global_input.py`, `app/ui/dispatcher.py`, `app/presenters/run_input.py`·`run_controller.py`, `app/platform/system.py`, 관련 설정과 main-thread UI 갱신 | `test_input_router.py`, `test_run_controller.py`, `test_mac_key_poll.py`, `test_keystroke_utils.py` | 실제 실행; 변경 대상 OS에서 수행하고 Windows system/hotkey 변경은 Windows 필수 |
 | 키 입력 주입 | `app/platform/key_injector.py` (`KeySimulator`), `app/engine/processor.py` (`_press_key_async`), `app/engine/modification_keys.py` (`ModificationKeyHandler`) | `test_key_injector.py`, `test_processor_key_execution.py`, `test_modification_key_handler.py` | 실제 실행; Windows `SendInput` 변경은 Windows 필수 |
-| 수동 E2E 보조 도구 | `tests/e2e/smoke_logic.py`(시나리오·기대값·프로필 변환), `tests/e2e/fixture_app.py`, `tests/e2e/smoke.py`(processor 생성자·`start`·`stop`·`event_data_list`, `open_screen_backend`, `ProcessUtils.is_process_active`, `save_profile`·`load_profile`을 쓴다). `tests/e2e/`에는 `test_*.py`가 없어 unittest가 부르지 않는다 | `test_e2e_smoke_logic.py`, `test_qt_e2e_fixture.py` | processor·게이지·키 주입 변경 시 `uv run -m tests.e2e.smoke`(실제 키 주입·화면 캡처, 로컬 전용) |
+| 연습 화면·수동 E2E 보조 도구 | `app/ui/practice_screen.py`, `app/presenters/practice_screen.py`, `app/ui/main_window.py`(`open_practice_screen`), `tests/e2e/smoke_logic.py`(시나리오·기대값·프로필 변환), `tests/e2e/smoke.py`(processor 생성자·`start`·`stop`·`event_data_list`, `open_screen_backend`, `ProcessUtils.is_process_active`, `save_profile`·`load_profile`을 쓴다). `tests/e2e/`에는 `test_*.py`가 없어 unittest가 부르지 않는다 | `test_e2e_smoke_logic.py`, `test_qt_practice_screen.py`, `test_qt_main_window.py` | processor·게이지·키 주입 변경 시 `uv run -m tests.e2e.smoke`(실제 키 주입·화면 캡처, 로컬 전용) |
 
 ## 테스트·검증 규칙
 
@@ -187,3 +189,5 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 - 진단용 환경변수: `KEYSIM_PROFILE_PERF=1`은 프로필 로드·저장 시간과 processor 메인 루프 1회 시간을 `[perf]`로 출력한다. `KEYSIM_WIN_SCANCODE=1`은 Windows 키 입력을 scancode 경로(`KEYEVENTF_SCANCODE`)로 보낸다.
 
 표의 자동 테스트는 시작점이다. Qt 위젯 테스트는 `tests/qt_support.py`가 `QT_QPA_PLATFORM=offscreen`으로 실행하므로 실제 창 배치·항상 위·전체화면 위 표시·포커스는 E2E로 확인한다. 공용 계약을 추가로 건드렸다면 해당 구현을 직접 검증하는 기존 테스트까지 확장한다.
+
+`scripts.verify`는 unittest 종료 코드도 본다. 테스트가 OK여도 Python 종료 중 PySide 정리에서 segfault가 나면 실패한다(macOS 139·245, Windows 1). 예전 E2E fixture 창(현 `app/ui/practice_screen.py`)이 자식 위젯을 부모 없이 만들어, 아직 창에 붙지 않은 레이아웃에 넣었다가 나중에 붙이던 것이 원인이었다(2026-12-01). 같은 크래시가 나면 `python -X faulthandler -m unittest discover …`로 C 스택을 얻고 모듈별로 반복 실행해 좁힌다. 새 창의 자식 위젯은 만들 때 부모를 준다.

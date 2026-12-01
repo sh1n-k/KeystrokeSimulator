@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -41,6 +42,7 @@ from app.presenters.run_support import (
     StatusAction,
     match_process_index,
     migrate_legacy_run_profiles,
+    process_index_for_pid,
     process_name,
 )
 from app.storage.app_state import StateUtils
@@ -69,6 +71,11 @@ from app.utils.sounds import SoundPlayer
 TargetKind = str  # "profile" | "run_set"
 RunTarget = tuple[TargetKind, str]
 VoidCallback = Callable[[], None]
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# 연습 화면 창이 대상 목록에 나타날 때까지 다시 보는 간격과 횟수(약 10초).
+PRACTICE_SELECT_INTERVAL_MS = 250
+PRACTICE_SELECT_TRIES = 40
 
 
 class _ProcessComboBox(QComboBox):
@@ -220,6 +227,10 @@ class RunWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
+        # 연습 화면 프로세스. 앱이 끝나면 stdin이 닫혀 함께 닫힌다.
+        self._practice_process: subprocess.Popen[bytes] | None = None
+        self._practice_select_tries = 0
+        self._practice_select_from = ""
         self._menubar_tools: QMenu | None = None
         if sys.platform == "darwin":
             # macOS: the same tools live in the system menu bar.
@@ -242,6 +253,7 @@ class RunWindow(QMainWindow):
         return [
             ("workspace", "Open workspace…", "작업 공간 열기…", self.open_profile, False),
             ("quick", "Quick events…", "빠른 이벤트…", self.open_quick_events, True),
+            ("practice", "Practice screen…", "연습 화면…", self.open_practice_screen, True),
             ("sep", "", "", lambda: None, False),
             ("modkey_copy", "Duplicate modifier keys", "수정키 세트 복사", self.copy_modkey_set, True),
             ("modkey_delete", "Delete modifier keys", "수정키 세트 삭제", self.delete_modkey_set, True),
@@ -780,6 +792,70 @@ class RunWindow(QMainWindow):
             else txt("No old logs to clear.", "정리할 오래된 로그가 없습니다.")
         )
 
+    def open_practice_screen(self) -> None:
+        """연습 화면을 별도 프로세스로 띄우고 실행 대상으로 고른다."""
+        proc = self._practice_process
+        if proc is not None and proc.poll() is None:
+            self.lbl_run_status.setText(
+                txt("The practice screen is already open.", "연습 화면이 이미 열려 있습니다.")
+            )
+            return
+        if proc is not None and proc.stdin is not None:
+            proc.stdin.close()  # 닫힌 이전 연습 화면의 파이프
+        try:
+            self._practice_process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "app.ui.practice_screen",
+                    "--lang",
+                    self.run.settings.language,
+                ],
+                cwd=PROJECT_ROOT,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            logger.warning(f"Practice screen launch failed: {exc}")
+            self.lbl_run_status.setText(
+                txt(
+                    "Could not open the practice screen: {error}",
+                    "연습 화면을 열 수 없습니다: {error}",
+                    error=exc,
+                )
+            )
+            return
+        self._practice_select_tries = 0
+        self._practice_select_from = self.process_combo.currentText()
+        QTimer.singleShot(PRACTICE_SELECT_INTERVAL_MS, self._select_practice_target)
+
+    def _select_practice_target(self) -> None:
+        """연습 화면 창이 대상 목록에 나타나면 고른다. 창이 뜰 때까지 잠시 다시 본다."""
+        proc = self._practice_process
+        if proc is None or self.run.is_running:
+            return
+        if proc.poll() is not None:
+            self.lbl_run_status.setText(
+                txt(
+                    "The practice screen closed right away. See the log.",
+                    "연습 화면이 바로 닫혔습니다. 로그를 확인하세요.",
+                )
+            )
+            return
+        if self.process_combo.currentText() != self._practice_select_from:
+            return  # 그사이 사용자가 다른 대상을 골랐다
+        self.refresh_processes()
+        items = [self.process_combo.itemText(i) for i in range(self.process_combo.count())]
+        index = process_index_for_pid(items, proc.pid)
+        if index is not None:
+            self.process_combo.setCurrentIndex(index)
+            self._last_process = items[index]
+            self._sync_process_placeholder()
+            return
+        self._practice_select_tries += 1
+        if self._practice_select_tries < PRACTICE_SELECT_TRIES:
+            QTimer.singleShot(PRACTICE_SELECT_INTERVAL_MS, self._select_practice_target)
+
     # ── shutdown ───────────────────────────────────────────────────────
 
     def quit_from_signal(self) -> None:
@@ -801,6 +877,12 @@ class RunWindow(QMainWindow):
             for child in (self.quick_hud, self.workspace, self.settings_dialog):
                 if child is not None:
                     child.close()
+            practice = self._practice_process
+            if practice is not None and practice.stdin is not None:
+                try:
+                    practice.stdin.close()  # 연습 화면도 닫는다
+                except OSError:
+                    pass
             self.run.shutdown()
             close = getattr(self.sound_player, "close", None)
             if callable(close):

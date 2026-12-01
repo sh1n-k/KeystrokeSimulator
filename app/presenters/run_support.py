@@ -80,6 +80,13 @@ def process_name(process: str) -> str:
     return match.group(1) if match else process
 
 
+def process_index_for_pid(items: list[str], pid: int) -> int | None:
+    """대상 목록("이름 (PID)")에서 PID가 같은 항목의 위치."""
+    return next(
+        (i for i, item in enumerate(items) if selected_process_pid(item) == pid), None
+    )
+
+
 def match_process_index(current: str, items: list[str]) -> int | None:
     """새 대상 목록에서 `current`("이름 (PID)" 또는 저장된 이름)를 다시 고른다.
 

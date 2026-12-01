@@ -4,24 +4,26 @@ from pathlib import Path
 
 from app.domain.models import GaugeCondition
 from app.storage.profile_storage import load_profile, save_profile
-from tests.e2e.smoke_logic import (
-    AFTER_STOP_STEP,
+from app.presenters.practice_screen import (
     GAUGE_CELLS,
     PATCH_COUNT,
+    Command,
+    PracticeState,
+    LogEntry,
+    apply_command,
+    log_line,
+    parse_command,
+)
+from tests.e2e.smoke_logic import (
+    AFTER_STOP_STEP,
     SCENARIO_STEPS,
     SCENARIO_TITLES,
     TESTED_KEYS,
     CalibratedColors,
-    Command,
-    FixtureState,
-    LogEntry,
-    apply_command,
     build_profile,
     calibrate,
     evaluate_steps,
     format_report,
-    log_line,
-    parse_command,
     parse_coords,
     parse_log,
     state_commands,
@@ -66,13 +68,13 @@ class TestCommands(unittest.TestCase):
 
     def test_state_commands_reproduce_state(self):
         for step in (*SCENARIO_STEPS, AFTER_STOP_STEP):
-            state = FixtureState(patches=(True,) * PATCH_COUNT, gauge=7)
+            state = PracticeState(patches=(True,) * PATCH_COUNT, gauge=7)
             for line in state_commands(step.state):
                 state = apply_command(state, parse_command(line))
             self.assertEqual(state, step.state, step.label)
 
     def test_mark_and_quit_keep_state(self):
-        state = FixtureState(gauge=4)
+        state = PracticeState(gauge=4)
         self.assertEqual(apply_command(state, Command("mark", label="x")), state)
         self.assertEqual(apply_command(state, Command("quit")), state)
 

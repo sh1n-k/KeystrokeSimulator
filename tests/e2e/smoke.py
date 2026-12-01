@@ -1,7 +1,7 @@
 """반자동 E2E 스모크: fixture 창 + 실제 KeystrokeProcessor.
 
 tests/E2E_TESTPLAN.md "실제 실행" 2·3번과 게이지 7번(칸 범위)의 핵심을 반자동으로
-확인한다. fixture 창(`tests/e2e/fixture_app.py`)을 띄우고, 실제 캡처 백엔드로 패치·
+확인한다. fixture로 연습 화면(`app/ui/practice_screen.py`)을 띄우고, 실제 캡처 백엔드로 패치·
 게이지 색을 보정한 뒤 fixture가 내보낸 좌표로 임시 프로필을 만들어 저장·재로딩하고,
 KeystrokeProcessor를 실행하는 동안 fixture 상태를 단계별로 바꾼다. 끝나면 fixture가
 기록한 키 로그를 단계별 기대값과 비교해 PASS/FAIL과 근거를 출력한다.
@@ -45,6 +45,9 @@ from app.engine.processor import KeystrokeProcessor
 from app.engine.screen_backend import ScreenBackend, open_screen_backend
 from app.platform.system import ProcessUtils
 from app.storage.profile_storage import load_profile, save_profile
+from app.presenters.practice_screen import (
+    PracticeState,
+)
 from tests.e2e.smoke_logic import (
     AFTER_STOP_STEP,
     CALIBRATION_OFF,
@@ -54,7 +57,6 @@ from tests.e2e.smoke_logic import (
     SCENARIO_STEPS,
     CalibratedColors,
     FixtureCoords,
-    FixtureState,
     Point,
     build_profile,
     calibrate,
@@ -84,7 +86,7 @@ class FixtureClient:
             [
                 sys.executable,
                 "-m",
-                "tests.e2e.fixture_app",
+                "app.ui.practice_screen",
                 "--log",
                 str(log_path),
                 "--coords",
@@ -114,7 +116,7 @@ class FixtureClient:
         if reply != f"ok {line}":
             raise RuntimeError(f"fixture rejected {line!r}: {reply}")
 
-    def set_state(self, state: FixtureState) -> None:
+    def set_state(self, state: PracticeState) -> None:
         for line in state_commands(state):
             self.send(line)
 
