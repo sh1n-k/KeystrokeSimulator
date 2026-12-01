@@ -202,6 +202,18 @@ class TestEditing(WorkspaceWindowCase):
         self.assertEqual(saved["01 a"].conditions, {"Sig": True})
         self.assertTrue(self.ws.lbl_save.text().startswith("Saved"))
 
+    def test_save_error_message_is_cleared_after_save_recovers(self) -> None:
+        model = self.ws.model
+        model.save_state = "error"
+        model.save_detail = "disk full"
+        self.ws.on_save_state_changed()
+        self.assertEqual(self.ws.lbl_status.text(), "disk full")
+
+        model.save_state = "saved"
+        self.ws.on_save_state_changed()
+
+        self.assertEqual(self.ws.lbl_status.text(), "")
+
     def test_duplicate_name_is_refused_in_place(self) -> None:
         self.ws.tree.select([self.event("S")])
         self.ws.detail.entry_name.setText("loose")
@@ -475,9 +487,14 @@ class TestEditing(WorkspaceWindowCase):
         self.assertEqual(detail.lbl_gauge_empty.text(), "60,60,60")
         self.assertTrue(detail.lbl_gauge_probe_image.isHidden())  # 설정이 바뀌면 결과를 숨긴다
         self.host.run.is_running = True
-        detail.refresh()
+        self.ws.set_running(True)  # 상세 패널을 다시 그려 버튼을 막는다
         self.assertFalse(detail.btn_gauge_probe.isEnabled())  # 실행 중에는 확인하지 않는다
+        self.assertFalse(detail.btn_gauge_end.isEnabled())
+        self.assertFalse(detail.btn_gauge_empty.isEnabled())
         self.host.run.is_running = False
+        self.ws.set_running(False)
+        self.assertTrue(detail.btn_gauge_end.isEnabled())
+        self.assertTrue(detail.btn_gauge_empty.isEnabled())
         self.assertTrue(detail.lbl_issues.isHidden())
 
         detail.spin_gauge_cells.setValue(5)

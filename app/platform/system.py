@@ -195,10 +195,13 @@ class ProcessCollector:
                 if pid not in procs:
                     try:
                         h = win32api.OpenProcess(0x1000, False, pid)
-                        module_path = win32process.GetModuleFileNameEx(h, 0)
+                        try:
+                            module_path = win32process.GetModuleFileNameEx(h, 0)
+                            title = win32gui.GetWindowText(hwnd)
+                        finally:
+                            win32api.CloseHandle(h)
                         procs[pid] = os.path.basename(str(module_path)).split(".")[0]
-                        wins[pid] = [win32gui.GetWindowText(hwnd)]
-                        win32api.CloseHandle(h)
+                        wins[pid] = [title]
                     except Exception as exc:
                         logger.debug(f"Window process lookup failed for pid {pid}: {exc}")
                 elif (t := win32gui.GetWindowText(hwnd)) not in wins[pid]:

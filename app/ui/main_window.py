@@ -12,7 +12,7 @@ from pathlib import Path
 
 from loguru import logger
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QGuiApplication
+from PySide6.QtGui import QCloseEvent, QGuiApplication
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -35,6 +35,7 @@ from app.domain.display_text import ellipsize_display, run_set_display
 from app.platform.input_router import InputRouter
 from app.platform.system import PermissionUtils, ProcessCollector
 from app.presenters.run_controller import (
+    Readiness,
     RunController,
     RunSelection,
     StatusAction,
@@ -219,7 +220,6 @@ class RunWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
-        self._tools_actions: dict[str, QAction] = {}
         self._menubar_tools: QMenu | None = None
         if sys.platform == "darwin":
             # macOS: the same tools live in the system menu bar.
@@ -251,7 +251,6 @@ class RunWindow(QMainWindow):
         ]
 
     def _build_tools_menus(self) -> None:
-        self._tools_actions.clear()
         menus = [self.tools_menu]
         if self._menubar_tools is not None:
             self._menubar_tools.setTitle(txt("Tools", "도구"))
@@ -264,8 +263,6 @@ class RunWindow(QMainWindow):
                     continue
                 action = menu.addAction(txt(en, ko))
                 action.triggered.connect(command)
-                # Both menus share enablement through the first action's key.
-                self._tools_actions.setdefault(key, action)
                 action.setObjectName(key)
 
     def _sync_tools_menus(self, running: bool) -> None:
@@ -543,11 +540,13 @@ class RunWindow(QMainWindow):
         set_running = getattr(self.workspace, "set_running", None)
         if callable(set_running):
             set_running(running)
-        self._update_status()
+        # readiness()는 프로필 합성과 macOS 권한 조회를 하므로 한 번만 부른다.
+        self._update_status(readiness)
 
-    def _update_status(self) -> None:
+    def _update_status(self, snapshot: Readiness | None = None) -> None:
         """상태는 한 줄. 막혔을 때만 해결 버튼 하나를 보인다."""
-        snapshot = self.run.readiness()
+        if snapshot is None:
+            snapshot = self.run.readiness()
         running = self.run.is_running
         tone: style.StatusTone = "running" if running else snapshot["tone"]
         summary = snapshot.get("summary") or snapshot["title"]

@@ -106,6 +106,8 @@ class TestGaugeCondition(unittest.TestCase):
         self.assertEqual(gauge_condition_text("HP", GaugeCondition(drop=True)), "HP 급감")
         self.assertEqual(gauge_value_text("HP", 7, 10), "HP 7/10 (70%)")
         self.assertEqual(gauge_value_text("MP", None, 5), "MP ?/5")
+        # 조건 범위(gauge_percent_text)와 같은 0.5 올림: 1/8 = 12.5% → 13%
+        self.assertEqual(gauge_value_text("HP", 1, 8), "HP 1/8 (13%)")
 
 
 class TestGaugeModel(unittest.TestCase):

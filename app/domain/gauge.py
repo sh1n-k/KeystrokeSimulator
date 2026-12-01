@@ -234,13 +234,18 @@ def rescale_gauge_conditions(
     return changed
 
 
+def _percent(value: int, cells: int) -> int:
+    """칸 수를 퍼센트로. 조건 범위와 현재 값이 같은 반올림(0.5 올림)을 쓴다."""
+    return math.floor(value * 100 / cells + 0.5)
+
+
 def gauge_percent_text(condition: GaugeCondition, cells: int | None) -> str:
     """칸 범위를 퍼센트로: '≤30%', '40~60%', '≥70%'. 범위가 없으면 빈 문자열."""
     if not cells:
         return ""
 
     def pct(value: int) -> str:
-        return f"{math.floor(value * 100 / cells + 0.5)}"
+        return f"{_percent(value, cells)}"
 
     lo, hi = condition.min_cells, condition.max_cells
     if lo is None and hi is None:
@@ -258,4 +263,4 @@ def gauge_value_text(name: str, value: int | None, cells: int) -> str:
     """실행 창 표시: 'HP 7/10 (70%)', 모르면 'HP ?/10'."""
     if value is None or cells <= 0:
         return f"{name} ?/{cells}"
-    return f"{name} {value}/{cells} ({round(value * 100 / cells)}%)"
+    return f"{name} {value}/{cells} ({_percent(value, cells)}%)"

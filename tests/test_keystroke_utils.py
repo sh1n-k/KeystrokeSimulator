@@ -139,6 +139,31 @@ class TestKeyUtils(unittest.TestCase):
         )
 
 
+class TestWindowsProcessCollector(unittest.TestCase):
+    def test_handle_is_closed_when_module_lookup_fails(self):
+        win32api = MagicMock()
+        win32api.OpenProcess.side_effect = ["h1", "h2"]
+        win32process = MagicMock()
+        win32process.GetWindowThreadProcessId.side_effect = lambda hwnd: (0, hwnd)
+        win32process.GetModuleFileNameEx.side_effect = [
+            OSError("access denied"),
+            "C:/Games/Game.exe",
+        ]
+        win32gui = MagicMock()
+        win32gui.IsWindowVisible.return_value = True
+        win32gui.GetWindowText.return_value = "Main"
+        win32gui.EnumWindows.side_effect = lambda cb, extra: [cb(h, extra) for h in (1, 2)]
+        modules = {"win32api": win32api, "win32process": win32process, "win32gui": win32gui}
+
+        with patch.object(system, "_platform_module", side_effect=modules.__getitem__):
+            result = system.ProcessCollector._get_win()
+
+        self.assertEqual(result, [("Game", 2, ["Main"])])
+        self.assertEqual(
+            win32api.CloseHandle.call_args_list, [unittest.mock.call("h1"), unittest.mock.call("h2")]
+        )
+
+
 class TestProcessAlive(unittest.TestCase):
     @unittest.skipIf(system.IS_WIN, "POSIX 경로")
     def test_posix_alive_and_dead_pids(self):

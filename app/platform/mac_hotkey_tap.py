@@ -76,7 +76,6 @@ class MacHotkeyTapListener:
         # focused app never sees a half-delivered modifier pair.
         self._swallow_mods_until_release = False
         self._last_start_stop_time = 0.0
-        self._runtime_was_down = False
         self._last_runtime_time = 0.0
         self._lock = threading.Lock()
 
@@ -136,7 +135,6 @@ class MacHotkeyTapListener:
             self._both_was_down = False
             self._latched = False
             self._swallow_mods_until_release = False
-            self._runtime_was_down = False
 
     def _run(self, ready: threading.Event) -> None:
         try:
@@ -308,8 +306,6 @@ class MacHotkeyTapListener:
                 logger.exception("mac runtime toggle enabled check failed")
                 enabled = False
         if not enabled:
-            with self._lock:
-                self._runtime_was_down = False
             return False
 
         runtime_key = (
@@ -328,7 +324,6 @@ class MacHotkeyTapListener:
             if now - self._last_runtime_time < self._runtime_debounce_seconds:
                 return True  # still consume while debouncing
             self._last_runtime_time = now
-            self._runtime_was_down = True
         self._session.post(self._safe_runtime_toggle)
         return True
 

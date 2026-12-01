@@ -143,6 +143,14 @@ class TestRunWindow(unittest.TestCase):
         self.assertEqual(window.process_combo.placeholderText(), "Gone (not running)")
         self.assertFalse(window.run_button.isEnabled())
 
+    def test_update_ui_composes_readiness_once(self) -> None:
+        with patch.object(
+            self.window.run, "readiness", wraps=self.window.run.readiness
+        ) as readiness:
+            self.window.update_ui()
+
+        self.assertEqual(readiness.call_count, 1)
+
     def test_restore_does_not_pick_process_by_name_prefix(self) -> None:
         window = self._window_with_saved_process("Gam")
 

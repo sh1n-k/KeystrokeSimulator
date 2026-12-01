@@ -155,7 +155,6 @@ class SettingsDialog(QDialog):
 
     def _build_keys_group(self) -> QGroupBox:
         group = QGroupBox(txt("Start / Stop", "시작 / 중지"))
-        self.keys_group = group
         layout = QVBoxLayout(group)
         # macOS는 Option+Shift 고정이라 키 칸 없이 켜고 끄기만 둔다.
         self.key_edit: KeyCaptureEdit | None = None
@@ -215,7 +214,6 @@ class SettingsDialog(QDialog):
 
     def _build_timing_group(self) -> QGroupBox:
         group = QGroupBox(txt("Timing", "타이밍"))
-        self.timing_group = group
         layout = QVBoxLayout(group)
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)

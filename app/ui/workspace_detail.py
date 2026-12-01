@@ -835,6 +835,14 @@ class EventDetailPanel(QScrollArea):
                 "지금 화면에서 게이지를 읽고 측정점을 표시합니다.",
             )
         )
+        # 선택 창도 화면을 찍으므로 실행 중에는 열지 않는다(_open_gauge_picker).
+        for button in (self.btn_gauge_end, self.btn_gauge_empty):
+            button.setEnabled(not running)
+            button.setToolTip(
+                txt("Stop running to pick a cell.", "칸 지정은 중지한 뒤에 할 수 있습니다.")
+                if running
+                else ""
+            )
         if self._probe_pending is None and self._probe_key != (
             event,
             self._gauge_probe_settings(event),

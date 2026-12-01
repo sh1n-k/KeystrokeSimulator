@@ -95,6 +95,8 @@ class WorkspaceWindow(QMainWindow):
         self._closed = False
         self._quitting = False
         self._running = False
+        # 상태 줄에 저장 실패 사유를 띄워 두었는지. 저장이 복구되면 지운다.
+        self._showing_save_error = False
         # 실행 중에 다른 항목을 열면 중지한 뒤 그 항목을 실행 대상으로 고른다.
         self._follow_after_run = False
         self._options_open = False
@@ -407,6 +409,9 @@ class WorkspaceWindow(QMainWindow):
         elif state == "saved":
             self.lbl_save.setText(txt("Saved {t}", "저장됨 {t}", t=self.model.saved_at))
             self.lbl_save.setStyleSheet(style.badge_qss("ready"))
+            if self._showing_save_error:
+                # 저장이 복구됐으니 이전 실패 사유를 지운다.
+                self._clear_status()
             if self.model.mode == "profile":
                 self.setWindowTitle(
                     f"{txt('Workspace', '작업 공간')} - {self.model.prof_name}"
@@ -418,13 +423,16 @@ class WorkspaceWindow(QMainWindow):
             self._status_timer.stop()
             self.lbl_status.setText(self.model.save_detail)
             self.lbl_status.setStyleSheet(f"color: {style.status_colors('error')[1]};")
+            self._showing_save_error = True
 
     def on_status(self, text: str) -> None:
+        self._showing_save_error = False
         style.caption(self.lbl_status)
         self.lbl_status.setText(text)
         self._status_timer.start(STATUS_CLEAR_MS)
 
     def _clear_status(self) -> None:
+        self._showing_save_error = False
         self.lbl_status.setText("")
 
     def show_error(self, message: str) -> None:
@@ -490,7 +498,11 @@ class WorkspaceWindow(QMainWindow):
         if self._closed:
             return
         stopped = self._running and not running
+        changed = self._running != running
         self._running = running
+        if changed:
+            # 게이지 선택·점 위치 확인 버튼의 실행 중 비활성화를 다시 계산한다.
+            self.detail.refresh()
         self.lbl_running.setVisible(running)
         self.header.set_locked(self.model.name_locked)
         self._sync_top_bar()

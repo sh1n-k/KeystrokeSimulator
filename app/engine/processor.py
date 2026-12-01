@@ -461,7 +461,6 @@ class ModificationKeyHandler:
         self.pressed_keys = pressed_keys
         self.pressed_key_codes = pressed_key_codes
         self.term_event = term_event
-        self.event = threading.Event()
 
     async def check_and_process(self) -> bool:
         if not self.mod_keys:
@@ -488,11 +487,6 @@ class ModificationKeyHandler:
         # 매핑된 키 입력 병렬 실행
         if tasks:
             await asyncio.gather(*tasks)
-
-        if active:
-            self.event.set()
-        else:
-            self.event.clear()
 
         return active
 
