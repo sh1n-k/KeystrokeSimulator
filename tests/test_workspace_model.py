@@ -964,6 +964,18 @@ class TestCatalog(ModelCase):
         self.assertTrue(load_profile(self.profiles_dir, "P").favorite)
         self.assertEqual(self.catalog_events[-1], "P")
 
+    def test_toggle_favorite_refuses_unreadable_other_profile(self):
+        model = self.make()
+        for name, text in CORRUPT_PROFILE_TEXTS.items():
+            with self.subTest(name=name):
+                path = self.profiles_dir / f"{name}.json"
+                path.write_text(text, encoding="utf-8")
+
+                with self.assertRaises(ValueError):
+                    model.toggle_favorite(name)
+
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+
     def test_new_profile_and_run_set(self):
         model = self.make()
 

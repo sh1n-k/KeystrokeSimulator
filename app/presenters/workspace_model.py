@@ -76,6 +76,7 @@ from app.storage.profile_storage import (
     ensure_quick_profile,
     list_profile_names,
     load_profile,
+    load_profile_for_rewrite,
     ordered_profile_names,
     profile_file_problem,
     rename_profile_files,
@@ -393,7 +394,7 @@ class WorkspaceModel:
         if self._is_current_profile(name):
             self.set_favorite(not self.favorite_draft)
             return
-        profile = load_profile(self.profiles_dir, name, migrate=False)
+        profile = load_profile_for_rewrite(self.profiles_dir, name, migrate=False)
         profile.favorite = not profile.favorite
         save_profile(self.profiles_dir, profile, name=name)
         self._notify_catalog()
@@ -828,26 +829,7 @@ class WorkspaceModel:
         if not events:
             return
         try:
-            # 손상된 대상을 불러오면 빈(또는 일부만 남은) 프로필이 되어,
-            # 저장하는 순간 원본 이벤트가 사라진다. 덮어쓰지 않고 거부한다.
-            if problem := profile_file_problem(self.profiles_dir, target):
-                raise ValueError(
-                    txt(
-                        "'{p}' could not be read, so it was left unchanged ({e})",
-                        "'{p}' 파일을 읽을 수 없어 그대로 두었습니다 ({e})",
-                        p=target,
-                        e=problem,
-                    )
-                )
-            profile = load_profile(self.profiles_dir, target, migrate=True)
-            if profile.load_ignored_invalid_data:
-                raise ValueError(
-                    txt(
-                        "'{p}' has invalid entries, so it was left unchanged",
-                        "'{p}' 파일에 잘못된 항목이 있어 그대로 두었습니다",
-                        p=target,
-                    )
-                )
+            profile = load_profile_for_rewrite(self.profiles_dir, target)
             copies = [clone_event(e) for e in events]
             renamed = rename_colliding_events(
                 copies, (e.event_name or "" for e in profile.event_list)

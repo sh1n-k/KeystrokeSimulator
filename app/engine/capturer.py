@@ -39,14 +39,14 @@ class ScreenshotCapturer:
 
     def set_current_mouse_position(self, position: tuple[int, int]) -> None:
         mouse_x, mouse_y = position
-        # 실행 루프는 화면 밖 좌표의 이벤트를 버리므로(processor._clamp_to_screen)
-        # 편집기도 같은 범위만 받아야 한다. 그러지 않으면 고를 수는 있는데
-        # 실행 중에는 절대 매칭되지 않는 기준색이 만들어진다.
+        # 캡처 상자가 화면 안에 완전히 들어오는 위치만 받는다(오른쪽·아래 끝에
+        # 딱 닿는 것까지). 실행 루프(processor._clamp_to_screen)는 화면 밖 부분을
+        # 잘라내므로, 편집기가 화면 밖 위치를 받으면 실행 때 기준 영역이 어긋난다.
         if (
             mouse_x < 0
             or mouse_y < 0
-            or mouse_x + self.box_w >= self.screen_width
-            or mouse_y + self.box_h >= self.screen_height
+            or mouse_x + self.box_w > self.screen_width
+            or mouse_y + self.box_h > self.screen_height
         ):
             return
 

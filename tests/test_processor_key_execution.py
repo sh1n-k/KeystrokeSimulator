@@ -141,6 +141,39 @@ class TestPressKeyAsync(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proc.pressed_key_codes.get("A"), 65)
 
 
+class TestMainLoopResilience(unittest.TestCase):
+    def test_modifier_handler_error_does_not_end_main_loop(self):
+        proc = _make_processor_stub()
+        proc.event_data_list = [{"name": "E"}]
+        proc.main_capture_groups = []
+        proc.pid = None
+        proc.delays = (0, 0)
+        proc._screen_backend = None
+        calls = []
+
+        async def check_and_process():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("Quartz failed")
+            proc.term_event.set()
+            return True
+
+        proc.mod_handler = SimpleNamespace(check_and_process=check_and_process)
+        backend = MagicMock()
+        backend.is_dead.return_value = False
+        proc._capture_match_states = MagicMock(return_value=None)
+
+        with patch.object(processor_module, "open_screen_backend", return_value=backend):
+            import asyncio
+
+            asyncio.run(proc._process_main())
+
+        self.assertEqual(len(calls), 2)
+        # 수정키 상태를 모르는 사이클에는 캡처·키 입력을 하지 않는다.
+        proc._capture_match_states.assert_not_called()
+        backend.close.assert_called_once()
+
+
 class TestForceRelease(unittest.TestCase):
     def test_force_release_clears_tracked_keys(self):
         proc = _make_processor_stub()

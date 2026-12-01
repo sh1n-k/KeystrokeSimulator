@@ -472,10 +472,12 @@ class RunWindow(QMainWindow):
         state = StateUtils.load_main_app_state() or {}
         proc = state.get("process")
         if isinstance(proc, str) and proc:
-            for index in range(self.process_combo.count()):
-                if self.process_combo.itemText(index).startswith(proc):
-                    self.process_combo.setCurrentIndex(index)
-                    break
+            items = [
+                self.process_combo.itemText(i) for i in range(self.process_combo.count())
+            ]
+            index = match_process_index(proc, items)
+            if index is not None:
+                self.process_combo.setCurrentIndex(index)
             else:
                 # 저장된 앱이 꺼져 있으면 엉뚱한 앱을 고르지 않고 기다린다.
                 self._last_process = proc

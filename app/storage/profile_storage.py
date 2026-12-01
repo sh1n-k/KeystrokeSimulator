@@ -27,6 +27,7 @@ from app.domain.profile_events import next_available_event_name
 from app.domain.validation import normalized_event_name
 from app.domain.runtime_toggle import normalize_runtime_toggle_trigger
 from app.storage.json_objects import as_object_dict
+from app.utils.i18n import txt
 
 
 PROFILE_SCHEMA_VERSION = 1
@@ -598,6 +599,32 @@ def profile_file_problem(profiles_dir: Path, name: str) -> str | None:
     if not isinstance(data, dict):
         return f"Profile root must be an object, got {type(data).__name__}"
     return None
+
+
+def load_profile_for_rewrite(
+    profiles_dir: Path, name: str, migrate: bool = True
+) -> ProfileModel:
+    """다시 저장할 프로필을 불러온다. 손상됐거나 무효 항목을 버린 채 읽혔으면
+    저장하는 순간 원본이 사라지므로 ValueError로 거부한다."""
+    if problem := profile_file_problem(profiles_dir, name):
+        raise ValueError(
+            txt(
+                "'{p}' could not be read, so it was left unchanged ({e})",
+                "'{p}' 파일을 읽을 수 없어 그대로 두었습니다 ({e})",
+                p=name,
+                e=problem,
+            )
+        )
+    profile = load_profile(profiles_dir, name, migrate=migrate)
+    if profile.load_ignored_invalid_data:
+        raise ValueError(
+            txt(
+                "'{p}' has invalid entries, so it was left unchanged",
+                "'{p}' 파일에 잘못된 항목이 있어 그대로 두었습니다",
+                p=name,
+            )
+        )
+    return profile
 
 
 def backup_profile_file(profiles_dir: Path, name: str) -> Path:

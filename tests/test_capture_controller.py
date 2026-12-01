@@ -589,6 +589,27 @@ class TestContinuous(unittest.TestCase):
         self.assertEqual(c.session.held_image.size, (150, 150))
         self.assertFalse(c.moved_off_hold())
 
+    def test_unreadable_quick_is_left_unchanged_and_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prof_dir = Path(tmp)
+            c, cap, keys, _pt = make_controller("continuous", profiles_dir=prof_dir)
+            path = prof_dir / "Quick.json"
+            path.write_text("{not json", encoding="utf-8")
+            cap.emit((0, 0, 255))
+            keys.ctrl = True
+            c.tick(text_focus=False)  # freeze
+            keys.ctrl = False
+            c.tick(text_focus=False)
+            c.select((3, 4))
+            keys.ctrl = True
+            c.tick(text_focus=False)  # apply
+
+            text = path.read_text(encoding="utf-8")
+        self.assertEqual(text, "{not json")
+        self.assertEqual(c.saved_count, 0)
+        self.assertEqual(c.feedback[1], "warn")
+        self.assertIn("'Quick'", c.feedback[0])
+
     def test_open_workspace_takes_the_event_instead_of_disk(self):
         with tempfile.TemporaryDirectory() as tmp:
             prof_dir = Path(tmp)

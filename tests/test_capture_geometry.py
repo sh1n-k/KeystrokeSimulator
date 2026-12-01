@@ -203,6 +203,24 @@ class TestAppendQuickEvent(unittest.TestCase):
         self.assertEqual(saved[1].capture_size, (120, 80))
         self.assertEqual(saved[1].latest_position, (1, 2))
 
+    def test_refuses_to_overwrite_unreadable_quick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prof_dir = Path(tmp)
+            path = prof_dir / "Quick.json"
+            path.write_text("{not json", encoding="utf-8")
+            result = CaptureResult(
+                position=(1, 2),
+                capture_size=(10, 10),
+                image=Image.new("RGB", (10, 10)),
+                pixel=(3, 4),
+                color=(9, 9, 9),
+            )
+
+            with self.assertRaises(ValueError):
+                append_quick_event(prof_dir, result)
+
+            self.assertEqual(path.read_text(encoding="utf-8"), "{not json")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

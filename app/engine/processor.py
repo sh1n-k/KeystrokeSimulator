@@ -1047,7 +1047,15 @@ class KeystrokeProcessor:
                     await asyncio.sleep(0.1)
                     continue
 
-                if await self.mod_handler.check_and_process():
+                try:
+                    mod_active = await self.mod_handler.check_and_process()
+                except Exception as e:
+                    # 수정키 처리 실패로 실행 루프 전체가 조용히 끝나지 않게 한다.
+                    # 수정키가 눌렸는지 모르는 사이클에는 키를 누르지 않고 건너뛴다.
+                    logger.error(f"Modifier key handling failed: {e}")
+                    await asyncio.sleep(random.uniform(*self.delays))
+                    continue
+                if mod_active:
                     await asyncio.sleep(self.MOD_ACTIVE_POLL_INTERVAL)
                     continue
 

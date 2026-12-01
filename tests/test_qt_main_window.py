@@ -143,6 +143,12 @@ class TestRunWindow(unittest.TestCase):
         self.assertEqual(window.process_combo.placeholderText(), "Gone (not running)")
         self.assertFalse(window.run_button.isEnabled())
 
+    def test_restore_does_not_pick_process_by_name_prefix(self) -> None:
+        window = self._window_with_saved_process("Gam")
+
+        self.assertEqual(window.selection().process, "")
+        self.assertEqual(window.process_combo.placeholderText(), "Gam (not running)")
+
     def test_restore_selects_saved_process_that_is_running(self) -> None:
         window = self._window_with_saved_process("Game")
 

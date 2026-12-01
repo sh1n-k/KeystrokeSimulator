@@ -48,13 +48,13 @@ class TestSetCaptureSize(unittest.TestCase):
         capturer = self._make_capturer(screen_w=1920, screen_h=1080)
         capturer.set_capture_size(500, 300)
 
-        # 유효 위치: x+500=1919 < 1920, y+300=1079 < 1080 → 통과
-        capturer.set_current_mouse_position((1419, 779))
-        self.assertEqual(capturer.current_position, (1419, 779))
+        # 오른쪽·아래 끝에 딱 닿는 위치: x+500=1920, y+300=1080 → 통과(실행과 같은 범위)
+        capturer.set_current_mouse_position((1420, 780))
+        self.assertEqual(capturer.current_position, (1420, 780))
 
-        # 경계 초과: x + box_w = 1920 >= 1920 → 무시
+        # 경계 초과: x + box_w = 1921 > 1920 → 무시
         before = capturer.current_position
-        capturer.set_current_mouse_position((1420, 779))  # 1420 + 500 = 1920 >= 1920
+        capturer.set_current_mouse_position((1421, 779))
         self.assertEqual(capturer.current_position, before)
 
     def test_boundary_check_y_axis(self):
@@ -62,13 +62,13 @@ class TestSetCaptureSize(unittest.TestCase):
         capturer = self._make_capturer(screen_w=1920, screen_h=1080)
         capturer.set_capture_size(100, 400)
 
-        # 유효: y + box_h = 679 + 400 = 1079 < 1080
-        capturer.set_current_mouse_position((100, 679))
-        self.assertEqual(capturer.current_position, (100, 679))
-
-        # 경계 초과: y + box_h = 680 + 400 = 1080 >= 1080
-        before = capturer.current_position
+        # 유효: y + box_h = 680 + 400 = 1080 (아래 끝에 딱 닿음)
         capturer.set_current_mouse_position((100, 680))
+        self.assertEqual(capturer.current_position, (100, 680))
+
+        # 경계 초과: y + box_h = 681 + 400 = 1081 > 1080
+        before = capturer.current_position
+        capturer.set_current_mouse_position((100, 681))
         self.assertEqual(capturer.current_position, before)
 
     def test_set_capture_size_large(self):

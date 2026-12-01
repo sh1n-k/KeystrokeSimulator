@@ -313,7 +313,11 @@ class CaptureController:
             return
         name = self.append_quick(result) if self.append_quick is not None else None
         if name is None:
-            name = append_quick_event(self.profiles_dir, result)
+            try:
+                name = append_quick_event(self.profiles_dir, result)
+            except ValueError as exc:
+                self.feedback = (str(exc), "warn")
+                return
             message = txt(
                 "Saved Quick event '{name}'. Move to the next target.",
                 "Quick 이벤트 '{name}'을 저장했습니다. 다음 대상으로 옮기세요.",
