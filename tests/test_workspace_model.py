@@ -9,11 +9,11 @@ from PIL import Image
 
 from app.domain.capture_geometry import CaptureResult
 from app.domain.models import EventModel, GaugeCondition, ProfileModel
-from app.presenters.workspace_model import (
+from app.presenters.workspace_model import WorkspaceModel
+from app.presenters.workspace_state import (
     AUTOSAVE_DELAY_MS,
     UNDO_LIMIT,
     WorkspaceError,
-    WorkspaceModel,
 )
 from app.storage.profile_storage import list_profile_names, load_profile, save_profile
 from app.storage.run_sets_storage import get_run_set, list_run_set_names, upsert_run_set
@@ -1275,7 +1275,7 @@ class TestGauge(ModelCase):
         done = threading.Event()
         received = []
         with patch(
-            "app.presenters.workspace_model.run_gauge_probe", side_effect=RuntimeError("boom")
+            "app.presenters.workspace_gauge.run_gauge_probe", side_effect=RuntimeError("boom")
         ):
             model.probe_gauge(hp, lambda p: (received.append(p), done.set()))
             self.assertTrue(done.wait(2))
@@ -1293,7 +1293,7 @@ class TestGauge(ModelCase):
         received = []
         result = GaugeProbe(value=2)
         with patch(
-            "app.presenters.workspace_model.run_gauge_probe", return_value=result
+            "app.presenters.workspace_gauge.run_gauge_probe", return_value=result
         ) as run:
             self.assertTrue(model.probe_gauge(hp, lambda p: (received.append(p), done.set())))
             self.assertTrue(done.wait(2))

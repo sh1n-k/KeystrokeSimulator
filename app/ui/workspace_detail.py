@@ -62,7 +62,8 @@ from app.presenters.gauge_point_picker import (
     PickMode,
     capture_primary_screen,
 )
-from app.presenters.workspace_model import BulkAction, WorkspaceModel
+from app.presenters.workspace_events import BulkAction
+from app.presenters.workspace_model import WorkspaceModel
 from app.ui import tokens
 from app.ui import style
 from app.utils.i18n import txt

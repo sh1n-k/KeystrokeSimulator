@@ -34,8 +34,9 @@ from PySide6.QtWidgets import (
 from app.domain.capture_geometry import CaptureResult
 from app.domain.models import EventModel, UserSettings
 from app.domain.profile_events import EventSection
-from app.presenters.workspace_model import WorkspaceError, WorkspaceModel
+from app.presenters.workspace_model import WorkspaceModel
 from app.presenters.workspace_sidebar import ItemKind
+from app.presenters.workspace_state import WorkspaceError
 from app.storage.app_state import StateUtils
 from app.storage.profile_display import QUICK_PROFILE_NAME
 from app.ui import tokens
