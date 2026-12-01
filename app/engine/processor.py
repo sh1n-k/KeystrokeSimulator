@@ -356,12 +356,12 @@ class ModificationKeyHandler:
         """Hold duration, aborting early when processor term_event is set."""
         if duration <= 0:
             return
-        end_time = time.time() + duration
+        end_time = time.monotonic() + duration
         term = self.term_event
-        while time.time() < end_time:
+        while time.monotonic() < end_time:
             if term is not None and term.is_set():
                 break
-            remaining = end_time - time.time()
+            remaining = end_time - time.monotonic()
             if remaining <= 0:
                 break
             await asyncio.sleep(min(check_interval, remaining))
@@ -873,7 +873,7 @@ class KeystrokeProcessor:
         capture_errors = _RepeatedErrorLog("Capture failed")
         try:
             while not self._should_stop():
-                current_time = time.time()
+                current_time = time.monotonic()
                 if self.pid and (
                     current_time - last_proc_check_time > proc_check_interval
                 ):
@@ -1457,9 +1457,9 @@ class KeystrokeProcessor:
     async def _wait_until_async(
         self, end_time: float, check_interval: float = 0.02
     ) -> None:
-        """절대 종료 시간까지 비동기 대기"""
-        while time.time() < end_time and not self.term_event.is_set():
-            remaining = end_time - time.time()
+        """time.monotonic() 기준 종료 시각까지 비동기 대기"""
+        while time.monotonic() < end_time and not self.term_event.is_set():
+            remaining = end_time - time.monotonic()
             if remaining <= 0:
                 break
             await asyncio.sleep(min(check_interval, remaining))
@@ -1493,7 +1493,7 @@ class KeystrokeProcessor:
             self.sim.press(code)
             down = True
             target_duration = self._calculate_press_duration(evt)
-            await self._wait_until_async(time.time() + target_duration)
+            await self._wait_until_async(time.monotonic() + target_duration)
             self._log_key_execution("Async", evt, target_duration, state_snapshot)
         finally:
             if down:

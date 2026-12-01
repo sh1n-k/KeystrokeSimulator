@@ -557,5 +557,20 @@ class TestTargetAliveCheck(unittest.TestCase):
         alive.assert_not_called()
 
 
+class TestWaitUsesMonotonicClock(unittest.IsolatedAsyncioTestCase):
+    """벽시계(time.time)가 바뀌어도 키 누름·대기 시간이 늘거나 줄지 않는다."""
+
+    async def test_waits_ignore_wall_clock(self):
+        proc = _make_processor_stub()
+        handler = ModificationKeyHandler.__new__(ModificationKeyHandler)
+        handler.term_event = proc.term_event
+        with patch(
+            "app.engine.processor.time.time",
+            side_effect=AssertionError("wall clock used"),
+        ):
+            await proc._wait_until_async(processor_module.time.monotonic() + 0.01)
+            await handler._wait_hold_async(0.01)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
