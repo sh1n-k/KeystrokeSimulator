@@ -208,6 +208,44 @@ class TestRepeatedErrorLog(unittest.TestCase):
         self.assertEqual(log.info.call_count, 1)
         self.assertIn("recovered", log.info.call_args.args[0])
 
+    def test_suppressed_recovery_is_logged_on_a_later_success(self):
+        errors = processor_module._RepeatedErrorLog("Capture failed")
+        with patch("app.engine.processor.logger") as log:
+            errors.failed(RuntimeError("a"), 0.0)
+            errors.succeeded(0.5)  # recovered
+            errors.failed(RuntimeError("b"), 60.0)
+            errors.succeeded(60.2)  # 0.5초 기록 뒤 60초가 안 지나 미룬다
+            errors.succeeded(60.4)
+            self.assertEqual(log.info.call_count, 1)
+
+            errors.succeeded(60.6)  # 60초가 지나면 이후 성공 사이클에서 남긴다
+            errors.succeeded(70.0)  # 한 번만 남긴다
+
+        self.assertEqual(log.info.call_count, 2)
+
+    def test_other_error_kinds_in_between_are_counted_by_type(self):
+        errors = processor_module._RepeatedErrorLog("Capture failed")
+        with patch("app.engine.processor.logger") as log:
+            errors.failed(RuntimeError("A first"), 0.0)
+            for t in range(1, 31):
+                errors.failed(PermissionError("B other"), float(t))
+            errors.succeeded(31.0)
+
+        line = log.info.call_args.args[0]
+        self.assertIn("PermissionErrorx30", line)
+        self.assertIn("last: PermissionError: B other", line)
+
+    def test_flush_reports_unreported_failures(self):
+        errors = processor_module._RepeatedErrorLog("Capture failed")
+        with patch("app.engine.processor.logger") as log:
+            errors.failed(RuntimeError("a"), 0.0)
+            errors.failed(RuntimeError("a"), 1.0)
+            errors.flush()
+            errors.flush()
+
+        log.error.assert_called_once()
+        self.assertIn("+1 more failures", log.error.call_args.args[0])
+
     def test_success_without_failure_logs_nothing(self):
         errors = processor_module._RepeatedErrorLog("Capture failed")
         with patch("app.engine.processor.logger") as log:
