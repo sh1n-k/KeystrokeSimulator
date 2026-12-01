@@ -369,9 +369,9 @@ class TestEditing(WorkspaceWindowCase):
 
     def _open_picker(self, button, screen):
         with (
-            patch("app.ui.workspace_detail.PICKER_HIDE_DELAY_MS", 0),
+            patch("app.ui.workspace_detail_gauge.PICKER_HIDE_DELAY_MS", 0),
             patch(
-                "app.ui.workspace_detail.capture_primary_screen",
+                "app.ui.workspace_detail_gauge.capture_primary_screen",
                 side_effect=lambda done: done(screen),
             ),
         ):
@@ -389,8 +389,8 @@ class TestEditing(WorkspaceWindowCase):
         detail = self.ws.detail
         detail.capture_hud = None
         with (
-            patch("app.ui.workspace_detail.PICKER_HIDE_DELAY_MS", 0),
-            patch("app.ui.workspace_detail.capture_primary_screen", side_effect=lambda done: done(None)),
+            patch("app.ui.workspace_detail_gauge.PICKER_HIDE_DELAY_MS", 0),
+            patch("app.ui.workspace_detail_gauge.capture_primary_screen", side_effect=lambda done: done(None)),
         ):
             detail.btn_gauge_end.click()
             QTest.qWait(20)
@@ -402,8 +402,8 @@ class TestEditing(WorkspaceWindowCase):
         screen = Image.new("RGB", (400, 200))
         with (
             patch("app.ui.point_picker.PointPickerOverlay.open", side_effect=RuntimeError("x")),
-            patch("app.ui.workspace_detail.PICKER_HIDE_DELAY_MS", 0),
-            patch("app.ui.workspace_detail.capture_primary_screen", side_effect=lambda done: done(screen)),
+            patch("app.ui.workspace_detail_gauge.PICKER_HIDE_DELAY_MS", 0),
+            patch("app.ui.workspace_detail_gauge.capture_primary_screen", side_effect=lambda done: done(screen)),
         ):
             detail.btn_gauge_end.click()
             QTest.qWait(20)

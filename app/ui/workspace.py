@@ -41,7 +41,8 @@ from app.storage.app_state import StateUtils
 from app.storage.profile_display import QUICK_PROFILE_NAME
 from app.ui import tokens
 from app.ui import style
-from app.ui.workspace_detail import PANEL_WIDTH, EventDetailPanel
+from app.ui.workspace_detail import EventDetailPanel
+from app.ui.workspace_detail_base import PANEL_WIDTH
 from app.ui.workspace_panels import (
     GraphView,
     ProfileHeader,
