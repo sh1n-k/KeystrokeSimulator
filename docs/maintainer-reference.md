@@ -189,3 +189,5 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 - 진단용 환경변수: `KEYSIM_PROFILE_PERF=1`은 프로필 로드·저장 시간과 processor 메인 루프 1회 시간을 `[perf]`로 출력한다. `KEYSIM_WIN_SCANCODE=1`은 Windows 키 입력을 scancode 경로(`KEYEVENTF_SCANCODE`)로 보낸다.
 
 표의 자동 테스트는 시작점이다. Qt 위젯 테스트는 `tests/qt_support.py`가 `QT_QPA_PLATFORM=offscreen`으로 실행하므로 실제 창 배치·항상 위·전체화면 위 표시·포커스는 E2E로 확인한다. 공용 계약을 추가로 건드렸다면 해당 구현을 직접 검증하는 기존 테스트까지 확장한다.
+
+`scripts.verify`는 unittest 종료 코드도 본다. 테스트가 OK여도 Python 종료 중 PySide 정리에서 segfault가 나면 실패한다(macOS 139·245, Windows 1). 예전 E2E fixture 창(현 `app/ui/practice_screen.py`)이 자식 위젯을 부모 없이 만들어, 아직 창에 붙지 않은 레이아웃에 넣었다가 나중에 붙이던 것이 원인이었다(2026-12-01). 같은 크래시가 나면 `python -X faulthandler -m unittest discover …`로 C 스택을 얻고 모듈별로 반복 실행해 좁힌다. 새 창의 자식 위젯은 만들 때 부모를 준다.
