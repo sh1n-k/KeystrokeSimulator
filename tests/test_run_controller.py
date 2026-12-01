@@ -521,6 +521,52 @@ class TestToggleAndStopSimulation(unittest.TestCase):
 
         app.setup_event_handlers.assert_not_called()
 
+    @patch("app.presenters.run_controller.KeystrokeProcessor")
+    @patch("app.presenters.run_controller.load_profile")
+    @patch("app.presenters.run_controller.MacKeyPollListener")
+    @patch("app.presenters.run_controller.MacHotkeyTapListener")
+    @patch("app.presenters.run_controller.pynput.mouse.Listener")
+    @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
+    def test_mac_start_listens_for_mouse_runtime_toggle_and_stop_releases_it(
+        self, _mock_system, mock_mouse_listener, mock_mac_tap, _mock_poll, mock_load, mock_proc
+    ):
+        app = _make_app_stub()
+        app.settings.toggle_start_stop_mac = True
+        mock_mac_tap.return_value.is_active = True
+        mock_proc.return_value = MagicMock()
+        # 앱을 켤 때 Option+Shift tap이 걸려 ctrl_check_active가 켜진다.
+        RunController.setup_event_handlers(app)
+        self.assertTrue(app.ctrl_check_active)
+        self.assertEqual(mock_mouse_listener.call_count, 0)
+
+        app.selected_process.set("Game (1234)")
+        app.selected_profile.set("P")
+        mock_load.return_value = ProfileModel(
+            name="P",
+            event_list=[
+                EventModel(event_name="Base", use_event=True, key_to_enter="A"),
+                EventModel(
+                    event_name="Extra",
+                    use_event=True,
+                    key_to_enter="B",
+                    runtime_toggle_member=True,
+                ),
+            ],
+            runtime_toggle_enabled=True,
+            runtime_toggle_key=WHEEL_UP_TRIGGER,
+        )
+
+        self.assertTrue(RunController.start_simulation(app))
+
+        listener = mock_mouse_listener.return_value
+        self.assertIs(app.runtime_toggle_mouse_listener, listener)
+        listener.start.assert_called_once()
+
+        RunController.stop_simulation(app)
+
+        self.assertIsNone(app.runtime_toggle_mouse_listener)
+        app.router.remove.assert_called_once_with(listener)
+
 
 
 

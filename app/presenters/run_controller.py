@@ -764,24 +764,7 @@ class RunController:
             )
             self.router.add(self.start_stop_mouse_listener)
 
-        if self.runtime_toggle_enabled and (
-            is_wheel_runtime_toggle_trigger(runtime_toggle_trigger)
-            or is_mouse_button_runtime_toggle_trigger(runtime_toggle_trigger)
-        ):
-            self.runtime_toggle_mouse_listener = cast(
-                InputListener,
-                pynput.mouse.Listener(
-                    on_scroll=lambda x, y, dx, dy: self.router.post(
-                        lambda: self.on_runtime_toggle_mouse_scroll(x, y, dx, dy)
-                    ),
-                    on_click=lambda x, y, button, pressed: self.router.post(
-                        lambda: self.on_runtime_toggle_mouse_click(
-                            x, y, button, pressed
-                        )
-                    ),
-                ),
-            )
-            self.router.add(self.runtime_toggle_mouse_listener)
+        self._start_runtime_toggle_mouse_listener()
 
         should_listen_keyboard = (
             (
@@ -804,6 +787,34 @@ class RunController:
                 ),
             )
             self.router.add(self.keyboard_listener)
+
+    def _start_runtime_toggle_mouse_listener(self) -> None:
+        """휠·마우스 버튼 단축키 묶음 트리거를 듣는다. 키보드 트리거는 다른 리스너가 맡는다."""
+        self._stop_runtime_toggle_mouse_listener()
+        trigger = normalize_runtime_toggle_trigger(self.runtime_toggle_key)
+        if not self.runtime_toggle_enabled or not (
+            is_wheel_runtime_toggle_trigger(trigger)
+            or is_mouse_button_runtime_toggle_trigger(trigger)
+        ):
+            return
+        self.runtime_toggle_mouse_listener = cast(
+            InputListener,
+            pynput.mouse.Listener(
+                on_scroll=lambda x, y, dx, dy: self.router.post(
+                    lambda: self.on_runtime_toggle_mouse_scroll(x, y, dx, dy)
+                ),
+                on_click=lambda x, y, button, pressed: self.router.post(
+                    lambda: self.on_runtime_toggle_mouse_click(x, y, button, pressed)
+                ),
+            ),
+        )
+        self.router.add(self.runtime_toggle_mouse_listener)
+
+    def _stop_runtime_toggle_mouse_listener(self) -> None:
+        listener = self.runtime_toggle_mouse_listener
+        self.runtime_toggle_mouse_listener = None
+        if listener is not None:
+            self.router.remove(listener)
 
     def unbind_events(self) -> None:
         self.router.stop()
@@ -1094,6 +1105,9 @@ class RunController:
         # Keep the macOS bg key poller alive while Option+Shift may still be held.
         if platform.system() != "Darwin" or not self.ctrl_check_active:
             self.setup_event_handlers()
+        else:
+            # mac tap/poll은 키보드 트리거만 본다. 휠·마우스 버튼 트리거는 따로 듣는다.
+            self._start_runtime_toggle_mouse_listener()
 
         self._run_pid = selected_process_pid(process)
         self.keystroke_processor.start()
@@ -1142,6 +1156,8 @@ class RunController:
         self.gauge_text = ""
         if platform.system() != "Darwin" or not self.settings.toggle_start_stop_mac:
             self.setup_event_handlers()
+        else:
+            self._stop_runtime_toggle_mouse_listener()
 
         if safe_call(self.host.is_alive):
             self.sound_player.play_stop_sound()
