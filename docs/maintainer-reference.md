@@ -50,7 +50,8 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/presenters/workspace_sidebar.py` | 사이드바 항목 종류와 항목별 동작 목록(Quick 이름 변경·삭제 없음) |
 | `app/presenters/quick_capture.py` | 빠른 이벤트를 Quick 프로필 뒤에 자동 번호로 추가 |
 | `app/domain/display_text.py` | 목록 묶음 제목·설명, 조건 요약, 행 배지, 실행 창 콤보 표시 문자열 |
-| `app/domain/event_editing.py` | 이벤트 실행 불가 사유, 캡처 적용·지우기, 영역 크기 보정 |
+| `app/domain/event_editing.py` | 이벤트 실행 불가 사유(게이지 포함), 캡처 적용·지우기, 영역 크기 보정 |
+| `app/domain/gauge.py` | 게이지 칸 좌표 균등 분할, 연속 채움 칸 수, 급감·게이지 조건 판정, 표시 문자열 |
 | `app/presenters/settings_form.py`, `app/ui/settings_dialog.py` | 설정 검증·저장과 설정 창 |
 | `app/presenters/modkeys_form.py`, `app/ui/modkeys_dialog.py` | 수정키 세트 편집과 편집 창 |
 | `app/ui/dialogs.py` | 보조 창 공용 위젯(`KeyCaptureEdit`) |
@@ -73,6 +74,10 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 - `execute_action=False` 이벤트(UI 용어: 상태)는 조건 평가에는 참여하지만 키 입력을 실행하지 않는다. `execute_action=True`는 동작이다(UI 용어). 코드 식별자(`signal`, `rule`)는 그대로 둔다.
 - `wait_action=True` 동작(UI: 키 드롭다운의 "대기")은 그룹 선택에는 참여하지만 키를 누르지 않는다. 그룹에서 선택되면 그 루프에는 아래 동작이 실행되지 않으므로, 상위 동작이 자원을 기다리는 동안 하위 동작이 끼어들지 않게 막는 데 쓴다. 대기와 `key_to_enter`는 둘 중 하나만 저장한다.
 - 화면 좌표가 없는 이벤트(`EventModel.is_screenless_input`)는 조건이 하나 이상일 때만 로드하고, raw match를 True로 둔 뒤 기존 조건 AND로 판정한다. 동작이면 키를 실행하고, 상태면 파생 상태(`is_derived_state`, 목록 배지 "파생")로서 다른 이벤트의 조건으로만 쓰인다. 공통 조건을 파생 상태 하나로 묶어 여러 동작이 참조하게 하는 용도다.
+- 게이지(`match_mode="gauge"`, UI: ＋ 게이지)는 상태 전용이다. 키·조건·단축키 묶음 설정은 실행에서 무시한다. 첫 칸(`latest_position`+`clicked_position`)과 마지막 칸(`gauge_end_position`, 화면 절대 좌표) 사이를 `gauge_cells`로 균등 분할하고, 각 칸 중심 픽셀이 채움 색(`ref_pixel_value`)과 완전히 같으면 칠해진 칸이다. 첫 칸부터 연속으로 칠해진 칸 수가 값이며, 연속이 깨지거나 칸 좌표가 캡처 밖이면 값을 알 수 없다(`None`). 시작 직후 첫 값을 읽기 전도 알 수 없다. 빈 칸 색은 보지 않으므로 바가 통째로 가려지면 0으로 읽힌다(합의된 한계).
+- 게이지 조건(`gauge_conditions`)은 `_resolve_effective_states`에서 기존 조건과 AND로 판정한다. 값을 모르면 그 게이지를 쓰는 조건은 모두 거짓이다(`drop=False` 포함). 프로필에 없는 게이지를 가리키는 조건도 거짓이다. 게이지 이름은 bool 조건(`conditions`) 후보가 아니다.
+- 급감은 게이지마다 하나(`gauge_drop_window_ms`, `gauge_drop_cells`)다. 최근 창 안의 최고값(알 수 없는 프레임 제외) − 현재값 ≥ 칸 수면 참이고, 최고값이 창에서 빠질 때까지 참으로 남는다. 쿨다운이 없으므로 그동안 긴급 동작이 매 루프 다시 눌린다(합의된 동작). 회복(값 증가)은 급감이 아니다.
+- 게이지 값은 캡처 그룹 평가 중에 모아 두고, 한 사이클의 모든 그룹을 읽었을 때만 반영한다(`_gauge_pending` → `_commit_gauge_readings`). 값이 바뀔 때만 `on_gauge_values` 콜백을 processor 스레드에서 부르며, `RunController`가 `router.post`로 메인 스레드에 넘겨 실행 창에 보인다. 중지했거나 다른 processor로 바뀐 뒤 도착한 값은 버린다.
 - 이벤트를 실행에 로드할 수 있는지는 `EventModel.has_processor_inputs()` 하나로 판정한다. 실행 창 시작 가능 여부(`events_with_processor_inputs`), processor 로드(`_init_event_data`), 작업 공간 배지(`event_issues`)가 이 기준을 함께 쓰며 `tests/test_processor_inputs_consistency.py`가 일치를 검사한다. 영역 모드는 여기에 더해 processor가 캡처본에서 기준 영역을 잘라낼 수 있어야 로드된다.
 - 실행 구성 오류의 종류(중복 이벤트·단축키 묶음)는 `ComposedRunSession.error_kind`로 판단한다. 오류 문구를 문자열로 검사해 분기하지 않는다.
 - runtime toggle의 활성 상태와 trigger 처리는 processor와 `RunController` 사이에서 일치해야 한다.
@@ -82,6 +87,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 
 - 프로필의 canonical 저장 형식은 `profiles/*.json`이다.
 - `held_screenshot`은 base64 PNG로 저장한다.
+- 이벤트의 게이지 필드(`gauge_end_position`, `gauge_cells`, `gauge_drop_window_ms`, `gauge_drop_cells`)와 `gauge_conditions`(`{게이지 이름: {"min": int|null, "max": int|null, "drop": bool|null}}`)는 모든 이벤트에 저장한다. 없으면 기본값으로 읽는다. `gauge_conditions`가 잘못된 이벤트는 `conditions`와 같이 그 이벤트만 무시하고 `load_ignored_invalid_data`를 켠다. 이름 변경·삭제·복사·다른 프로필 복사·되돌리기·다중 프로필 네임스페이스는 `conditions`와 같은 경로에서 `gauge_conditions` 키도 함께 바꾼다.
 - 이벤트의 `conditions`는 작업 공간 목록 표시 순서(상태 → 그룹별 동작 → 그룹 없는 동작, 묶음 안은 `(priority, name)`)로 정렬해 저장한다. 작업 공간 편집(`WorkspaceModel._changed`)과 다른 프로필로 복사할 때 `sort_conditions_by_display_order`를 적용한다. 변경 감지 fingerprint는 조건 순서를 보지 않으므로 순서만 다른 기존 파일은 다음 실제 편집 때 정렬된다.
 - 알 수 없는 JSON 항목은 로딩 실패로 앱 전체를 중단시키지 않으며, 손상된 원본을 자동 덮어쓰지 않는다.
   - `load_profile`은 읽을 수 없는 파일을 빈 프로필로 돌려주므로, 불러와 다시 쓰는 곳은 `profile_file_problem`과 `load_ignored_invalid_data`를 먼저 확인한다.
@@ -138,6 +144,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | 변경 종류 | 필수 구현 확인 | 최소 자동 테스트 | 필요 E2E |
 | --- | --- | --- | --- |
 | 이벤트 스키마·복사 | `app/domain/models.py` (`has_processor_inputs` 포함), `app/domain/profile_events.py` (`EVENT_DIRTY_FIELD_NAMES` / `event_fingerprint`), `app/storage/profile_storage.py`, `app/presenters/workspace_model.py`, `app/ui/workspace_detail.py`, `app/presenters/capture_controller.py`, `app/engine/processor.py` | `test_event_data_conversion.py`, `test_event_copy_sync.py`, `test_profile_json_storage.py`, `test_event_dirty_fingerprint.py`, `test_processor_inputs_consistency.py` | 캡처·편집 또는 실행 의미가 바뀌면 앱과 프로필, 실제 실행 |
+| 게이지 | `app/domain/models.py` (`GaugeCondition`, `is_gauge`, `has_processor_inputs`), `app/domain/gauge.py`, `app/domain/profile_events.py`, `app/storage/profile_storage.py`, `app/domain/run_composition.py`, `app/engine/processor.py` (`_gauge_event_data`, `_read_gauge`, `_commit_gauge_readings`), `app/presenters/workspace_model.py`, `app/ui/workspace_detail.py`, `app/presenters/run_controller.py` (`report_gauge_values`), `app/ui/main_window.py` | `test_gauge.py`, `test_processor_gauge.py`, `test_profile_json_storage.py`, `test_workspace_model.py`, `test_qt_workspace.py`, `test_run_controller.py` | 실제 실행 7 |
 | 작업 공간 목록·순서 | `app/domain/profile_events.py`, `app/domain/display_text.py`, `app/presenters/workspace_model.py`, `app/ui/workspace_tree.py`, `app/ui/workspace.py` | `test_workspace_order.py`, `test_workspace_model.py`, `test_display_text.py`, `test_qt_workspace.py` | 앱과 프로필, 조건·그룹과 그래프 |
 | 설정 | `UserSettings` (incl. `notification_sound_pack`, `runtime_toggle_sound_pack`, `runtime_toggle_sound_enabled`), `app/storage/settings_storage.py`, `app/presenters/settings_form.py`, `app/ui/settings_dialog.py`, `app/utils/sounds.py` / `notification_sound_packs.py`, 설정 소비 경로 | `test_settings_storage.py`, `test_settings_form.py`, `test_qt_settings_dialog.py`, `test_notification_sound_packs.py`, `test_keystroke_sounds.py` | 표시·재시작 복원·실행 동작이 바뀌면 설정과 복원 |
 | runtime toggle(단축키 묶음) | 모델·저장 필드, `app/domain/runtime_toggle.py`, `app/ui/workspace_panels.py`, `app/ui/workspace_detail.py`, `app/presenters/run_controller.py`, `app/engine/processor.py` | `test_profile_json_storage.py`, `test_resolve_effective_states.py`, `test_condition_and_core_logic.py`, `test_run_controller.py` | 실제 실행; Windows system/hotkey 변경은 Windows 필수 |
