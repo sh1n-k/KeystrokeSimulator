@@ -1,7 +1,8 @@
 import platform
 import threading
 
-from app.engine.processor import ImageFrame, KeystrokeProcessor, Pixel
+from app.engine.image_frame import ImageFrame, Pixel
+from app.engine.processor import KeystrokeProcessor
 
 
 def make_processor_stub(event_data_list=None) -> KeystrokeProcessor:

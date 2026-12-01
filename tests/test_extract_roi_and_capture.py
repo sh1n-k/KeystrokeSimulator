@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from app.engine.processor import ImageFrame
+from app.engine.image_frame import ImageFrame
 from tests.helpers import fill_frame_rect, make_image_frame, make_processor_stub
 
 

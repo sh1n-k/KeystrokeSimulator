@@ -29,7 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.engine.processor import CaptureGroup, EventData, ImageFrame, KeystrokeProcessor
+from app.engine.image_frame import ImageFrame
+from app.engine.processor import CaptureGroup, EventData, KeystrokeProcessor
 from app.engine.screen_backend import MssScreenBackend, union_group_rects
 from app.platform.system import MonitorUtils
 from tests.helpers import make_processor_stub

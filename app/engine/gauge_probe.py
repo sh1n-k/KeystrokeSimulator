@@ -20,7 +20,7 @@ from app.domain.models import Position
 from app.engine.screen_backend import ScreenBackend, open_screen_backend
 
 if TYPE_CHECKING:
-    from app.engine.processor import ImageFrame
+    from app.engine.image_frame import ImageFrame
 
 # 측정점 둘레 여백(px). 칸 모양이 보이도록 조금 넓게 찍는다.
 PROBE_PADDING = 12

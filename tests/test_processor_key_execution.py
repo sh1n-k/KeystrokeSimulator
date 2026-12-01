@@ -4,7 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 from app.engine import processor as processor_module
-from app.engine.processor import KeystrokeProcessor, ModificationKeyHandler
+from app.engine import repeated_error_log as repeated_error_log_module
+from app.engine.modification_keys import ModificationKeyHandler
+from app.engine.processor import KeystrokeProcessor
 
 
 def _make_processor_stub() -> KeystrokeProcessor:
@@ -175,8 +177,8 @@ class TestMainLoopResilience(unittest.TestCase):
 
 class TestRepeatedErrorLog(unittest.TestCase):
     def test_same_error_is_reported_once_per_interval_with_count(self):
-        errors = processor_module._RepeatedErrorLog("Capture failed")
-        with patch("app.engine.processor.logger") as log:
+        errors = repeated_error_log_module.RepeatedErrorLog("Capture failed")
+        with patch("app.engine.repeated_error_log.logger") as log:
             boom = RuntimeError("boom")
             errors.failed(boom, 0.0)
             log.opt.assert_called_once_with(exception=boom)
@@ -190,16 +192,16 @@ class TestRepeatedErrorLog(unittest.TestCase):
         self.assertIn("+59 more failures", log.opt.return_value.error.call_args.args[0])
 
     def test_changing_messages_do_not_log_every_cycle(self):
-        errors = processor_module._RepeatedErrorLog("Capture failed")
-        with patch("app.engine.processor.logger") as log:
+        errors = repeated_error_log_module.RepeatedErrorLog("Capture failed")
+        with patch("app.engine.repeated_error_log.logger") as log:
             for t in range(30):
                 errors.failed(RuntimeError(f"object at 0x{t:x}"), t * 0.1)
 
         self.assertEqual(log.opt.return_value.error.call_count, 1)
 
     def test_alternating_failure_and_success_is_rate_limited(self):
-        errors = processor_module._RepeatedErrorLog("Modifier key handling failed")
-        with patch("app.engine.processor.logger") as log:
+        errors = repeated_error_log_module.RepeatedErrorLog("Modifier key handling failed")
+        with patch("app.engine.repeated_error_log.logger") as log:
             for t in range(100):
                 errors.failed(RuntimeError("boom"), t * 0.2)
                 errors.succeeded(t * 0.2 + 0.1)
@@ -209,8 +211,8 @@ class TestRepeatedErrorLog(unittest.TestCase):
         self.assertIn("recovered", log.info.call_args.args[0])
 
     def test_suppressed_recovery_is_logged_on_a_later_success(self):
-        errors = processor_module._RepeatedErrorLog("Capture failed")
-        with patch("app.engine.processor.logger") as log:
+        errors = repeated_error_log_module.RepeatedErrorLog("Capture failed")
+        with patch("app.engine.repeated_error_log.logger") as log:
             errors.failed(RuntimeError("a"), 0.0)
             errors.succeeded(0.5)  # recovered
             errors.failed(RuntimeError("b"), 60.0)
@@ -224,8 +226,8 @@ class TestRepeatedErrorLog(unittest.TestCase):
         self.assertEqual(log.info.call_count, 2)
 
     def test_other_error_kinds_in_between_are_counted_by_type(self):
-        errors = processor_module._RepeatedErrorLog("Capture failed")
-        with patch("app.engine.processor.logger") as log:
+        errors = repeated_error_log_module.RepeatedErrorLog("Capture failed")
+        with patch("app.engine.repeated_error_log.logger") as log:
             errors.failed(RuntimeError("A first"), 0.0)
             for t in range(1, 31):
                 errors.failed(PermissionError("B other"), float(t))
@@ -236,8 +238,8 @@ class TestRepeatedErrorLog(unittest.TestCase):
         self.assertIn("last: PermissionError: B other", line)
 
     def test_flush_reports_unreported_failures(self):
-        errors = processor_module._RepeatedErrorLog("Capture failed")
-        with patch("app.engine.processor.logger") as log:
+        errors = repeated_error_log_module.RepeatedErrorLog("Capture failed")
+        with patch("app.engine.repeated_error_log.logger") as log:
             errors.failed(RuntimeError("a"), 0.0)
             errors.failed(RuntimeError("a"), 1.0)
             errors.flush()
@@ -247,16 +249,16 @@ class TestRepeatedErrorLog(unittest.TestCase):
         self.assertIn("+1 more failures", log.error.call_args.args[0])
 
     def test_success_without_failure_logs_nothing(self):
-        errors = processor_module._RepeatedErrorLog("Capture failed")
-        with patch("app.engine.processor.logger") as log:
+        errors = repeated_error_log_module.RepeatedErrorLog("Capture failed")
+        with patch("app.engine.repeated_error_log.logger") as log:
             errors.succeeded(0.0)
 
         log.info.assert_not_called()
         log.opt.assert_not_called()
 
     def test_clock_moved_back_reports_again(self):
-        errors = processor_module._RepeatedErrorLog("Capture failed")
-        with patch("app.engine.processor.logger") as log:
+        errors = repeated_error_log_module.RepeatedErrorLog("Capture failed")
+        with patch("app.engine.repeated_error_log.logger") as log:
             errors.failed(RuntimeError("boom"), 1000.0)
             errors.failed(RuntimeError("boom"), 10.0)
 
@@ -330,7 +332,7 @@ class TestModificationKeySimRelease(unittest.IsolatedAsyncioTestCase):
         )
         handler.sim = SimpleNamespace(press=MagicMock(), release=MagicMock())
 
-        with patch("app.engine.processor.asyncio.sleep", return_value=None):
+        with patch("app.engine.modification_keys.asyncio.sleep", return_value=None):
             await handler._sim_key("shift", "A")
 
         handler.sim.press.assert_called_once_with(65)
@@ -346,7 +348,7 @@ class TestModificationKeySimRelease(unittest.IsolatedAsyncioTestCase):
         handler.sim = SimpleNamespace(press=MagicMock(), release=MagicMock())
 
         with patch(
-            "app.engine.processor.asyncio.sleep",
+            "app.engine.modification_keys.asyncio.sleep",
             side_effect=RuntimeError("sleep boom"),
         ):
             with self.assertRaises(RuntimeError):
@@ -372,7 +374,7 @@ class TestModificationKeySimRelease(unittest.IsolatedAsyncioTestCase):
             sleep_calls += 1
             term.set()
 
-        with patch("app.engine.processor.asyncio.sleep", side_effect=fake_sleep):
+        with patch("app.engine.modification_keys.asyncio.sleep", side_effect=fake_sleep):
             await handler._sim_key("shift", "A")
 
         self.assertGreaterEqual(sleep_calls, 1)
@@ -394,7 +396,7 @@ class TestModificationKeySimRelease(unittest.IsolatedAsyncioTestCase):
         )
         handler.sim = SimpleNamespace(press=MagicMock(), release=MagicMock())
 
-        with patch("app.engine.processor.asyncio.sleep", return_value=None):
+        with patch("app.engine.modification_keys.asyncio.sleep", return_value=None):
             await handler._sim_key("shift", "A")
 
         self.assertEqual(pressed_keys, set())
@@ -418,7 +420,7 @@ class TestModificationKeySimRelease(unittest.IsolatedAsyncioTestCase):
             release=MagicMock(side_effect=RuntimeError("release boom")),
         )
 
-        with patch("app.engine.processor.asyncio.sleep", return_value=None):
+        with patch("app.engine.modification_keys.asyncio.sleep", return_value=None):
             await handler._sim_key("shift", "A")
 
         self.assertEqual(pressed_keys, {"A"})
@@ -433,7 +435,7 @@ class TestModificationKeySimRelease(unittest.IsolatedAsyncioTestCase):
         )
         handler.sim = SimpleNamespace(press=MagicMock(), release=MagicMock())
 
-        with patch("app.engine.processor.asyncio.sleep", return_value=None):
+        with patch("app.engine.modification_keys.asyncio.sleep", return_value=None):
             await handler._sim_key("shift", "A")
 
         handler.sim.press.assert_called_once_with(0)
@@ -468,7 +470,7 @@ class TestModificationKeySimRelease(unittest.IsolatedAsyncioTestCase):
         )
         handler.sim = SimpleNamespace(press=MagicMock(), release=MagicMock())
 
-        with patch("app.engine.processor.asyncio.sleep", return_value=None):
+        with patch("app.engine.modification_keys.asyncio.sleep", return_value=None):
             await handler._sim_key("shift", "V", include_modifier=True)
 
         handler.sim.press.assert_called_once_with(86)
@@ -486,8 +488,8 @@ class TestModificationKeySimRelease(unittest.IsolatedAsyncioTestCase):
         handler.sim = SimpleNamespace(press=MagicMock(), release=MagicMock())
 
         with (
-            patch("app.engine.processor.asyncio.sleep", return_value=None),
-            patch("app.engine.processor.KeyUtils.mod_key_pressed", return_value=True),
+            patch("app.engine.modification_keys.asyncio.sleep", return_value=None),
+            patch("app.engine.modification_keys.KeyUtils.mod_key_pressed", return_value=True),
         ):
             await handler._sim_key("shift", "V", include_modifier=False)
 

@@ -6,12 +6,11 @@ import statistics
 import threading
 import time
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from loguru import logger
 
-if TYPE_CHECKING:
-    from app.engine.processor import ImageFrame
+from app.engine.image_frame import ImageFrame
 
 Rect = dict[str, int]
 
@@ -189,8 +188,6 @@ class MssScreenBackend:
             self._full_cost_ms = None
 
     def grab(self, groups: Sequence[Any]) -> list[ImageFrame | None]:
-        from app.engine.processor import ImageFrame
-
         with self._lock:
             sct = self._sct
             if sct is None:
@@ -292,8 +289,6 @@ def frame_from_region(
     view: memoryview, stride: int, x: int, y: int, width: int, height: int
 ) -> ImageFrame:
     """픽셀 버퍼에서 요청한 영역만 잘라 담는다."""
-    from app.engine.processor import ImageFrame
-
     packed = width * 4
     dest = bytearray(height * packed)
     start = y * stride + x * 4

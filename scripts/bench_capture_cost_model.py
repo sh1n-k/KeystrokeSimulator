@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from app.engine.processor import ImageFrame
+from app.engine.image_frame import ImageFrame
 from app.engine.screen_backend import MssScreenBackend, union_group_rects
 from app.platform.system import MonitorUtils
 from scripts.bench_capture_strategies import (

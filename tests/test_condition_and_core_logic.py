@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
+from app.engine.modification_keys import normalize_key_name
 from tests.helpers import evaluate_processor_events, make_processor_stub
-from app.engine.processor import _normalize_key_name
 
 
 class TestConditionFiltering(unittest.TestCase):
@@ -487,10 +487,10 @@ class TestSafetyAndNormalization(unittest.TestCase):
 
     def test_normalize_key_name_case_and_spaces(self):
         key_codes = {"A": 1, "Space": 2}
-        self.assertEqual(_normalize_key_name(key_codes, "a"), "A")
-        self.assertEqual(_normalize_key_name(key_codes, " space "), "Space")
-        self.assertIsNone(_normalize_key_name(key_codes, ""))
-        self.assertIsNone(_normalize_key_name(key_codes, None))
+        self.assertEqual(normalize_key_name(key_codes, "a"), "A")
+        self.assertEqual(normalize_key_name(key_codes, " space "), "Space")
+        self.assertIsNone(normalize_key_name(key_codes, ""))
+        self.assertIsNone(normalize_key_name(key_codes, None))
 
 
 if __name__ == "__main__":

@@ -5,13 +5,11 @@ import random
 import re
 import threading
 import time
-from collections import Counter, deque
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
-from typing import NotRequired, Protocol, TypedDict, cast
+from collections import deque
+from collections.abc import Callable
+from typing import NotRequired, Protocol, TypedDict
 
 from loguru import logger
-from PIL import Image
 
 from app.domain.gauge import (
     CellState,
@@ -23,6 +21,9 @@ from app.domain.gauge import (
     gauge_value_from_states,
 )
 from app.domain.models import EventModel, GaugeCondition, ModificationKeys, UserSettings
+from app.engine.image_frame import ImageFrame, Pixel, pixel_from_object
+from app.engine.modification_keys import ModificationKeyHandler, normalize_key_name
+from app.engine.repeated_error_log import RepeatedErrorLog
 from app.engine.screen_backend import (
     BACKEND_RETRY_INTERVAL_S as _BACKEND_RETRY_INTERVAL_S,
 )
@@ -35,100 +36,7 @@ from app.platform.key_injector import KeySimulator
 from app.platform.keys import KeyUtils
 from app.platform.system import MonitorUtils, ProcessUtils
 
-Pixel = tuple[int, int, int]
 Rect = dict[str, int]
-ImageBytes = bytes | bytearray | memoryview
-
-
-class ScreenShotLike(Protocol):
-    """mss.screenshot.ScreenShot 중 실제로 쓰는 부분.
-
-    mss 는 Windows 전용 의존성이라 macOS 에는 설치되지 않는다. 타입 검사가
-    그 패키지를 필요로 하지 않도록 구조만 적어 둔다.
-    """
-
-    width: int
-    height: int
-    raw: bytearray
-
-
-@dataclass(frozen=True)
-class ImageFrame:
-    width: int
-    height: int
-    data: ImageBytes
-    row_stride: int
-    pixel_stride: int
-    offset: int = 0
-
-    @classmethod
-    def from_screenshot(cls, screenshot: ScreenShotLike) -> "ImageFrame":
-        return cls(
-            width=screenshot.width,
-            height=screenshot.height,
-            data=memoryview(screenshot.raw),
-            row_stride=screenshot.width * 4,
-            pixel_stride=4,
-        )
-
-    @classmethod
-    def from_rgb_image(cls, img: Image.Image) -> "ImageFrame":
-        rgb_img = img.convert("RGB")
-        return cls(
-            width=rgb_img.width,
-            height=rgb_img.height,
-            data=rgb_img.tobytes("raw", "BGR"),
-            row_stride=rgb_img.width * 3,
-            pixel_stride=3,
-        )
-
-    def crop(self, x: int, y: int, width: int, height: int) -> "ImageFrame":
-        return ImageFrame(
-            width=width,
-            height=height,
-            data=self.data,
-            row_stride=self.row_stride,
-            pixel_stride=self.pixel_stride,
-            offset=self.offset + y * self.row_stride + x * self.pixel_stride,
-        )
-
-    def to_rgb_image(self) -> Image.Image:
-        """편집기 미리보기용 RGB 이미지. crop된 프레임의 패딩을 걷어낸다."""
-        packed = self.width * self.pixel_stride
-        rows = bytearray(self.height * packed)
-        for y in range(self.height):
-            start = self.offset + y * self.row_stride
-            rows[y * packed : (y + 1) * packed] = self.data[start : start + packed]
-        raw_mode = "BGRX" if self.pixel_stride == 4 else "BGR"
-        return Image.frombytes(
-            "RGB", (self.width, self.height), bytes(rows), "raw", raw_mode
-        )
-
-    def pixel_bgr(self, x: int, y: int) -> Pixel:
-        idx = self.offset + y * self.row_stride + x * self.pixel_stride
-        return (
-            int(self.data[idx]),
-            int(self.data[idx + 1]),
-            int(self.data[idx + 2]),
-        )
-
-
-def _pixel_from_object(value: object) -> Pixel | None:
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
-        return None
-    sequence = cast(Sequence[object], value)
-    if len(sequence) < 3:
-        return None
-
-    channels: list[int] = []
-    for channel in sequence[:3]:
-        if not isinstance(channel, (int, float, str)):
-            return None
-        try:
-            channels.append(int(channel))
-        except (TypeError, ValueError, OverflowError):
-            return None
-    return (channels[0], channels[1], channels[2])
 
 
 class CheckPoint(TypedDict):
@@ -191,242 +99,6 @@ def _log_perf(label: str, start: float) -> None:
     if _processor_perf_enabled():
         elapsed_ms = (time.perf_counter() - start) * 1000.0
         print(f"[perf] {label}: {elapsed_ms:.3f}ms")
-
-
-def _normalize_key_name(
-    key_codes: dict[str, int], key_name: str | None
-) -> str | None:
-    """Return the key name that exists in key_codes (case-insensitive)."""
-    if not key_name:
-        return None
-
-    raw = key_name.strip()
-    if not raw:
-        return None
-
-    if raw in key_codes:
-        return raw
-
-    upper = raw.upper()
-    if upper in key_codes:
-        return upper
-
-    # Fallback: linear search with lower-case comparison to catch mixed case keys like "Space"
-    lower = raw.lower()
-    for k in key_codes:
-        if k.lower() == lower:
-            return k
-    return None
-
-
-class ModificationKeyHandler:
-    def __init__(
-        self,
-        key_codes: dict[str, int],
-        default_press_times: tuple[float, float],
-        mod_keys: ModificationKeys,
-        os_type: str,
-        *,
-        sim: KeySimulator | None = None,
-        key_lock: threading.Lock | None = None,
-        pressed_keys: set[str] | None = None,
-        pressed_key_codes: dict[str, int] | None = None,
-        term_event: threading.Event | None = None,
-    ) -> None:
-        self.key_codes = key_codes
-        # press_time: (min_sec, max_sec) 튜플
-        self.press_time = default_press_times
-        # 설정에서 enabled된 키만 필터링
-        self.mod_keys = {k: v for k, v in mod_keys.items() if v.get("enabled")}
-        self.os_type = os_type
-        self.sim = sim if sim is not None else KeySimulator(os_type)
-        self.key_lock = key_lock
-        self.pressed_keys = pressed_keys
-        self.pressed_key_codes = pressed_key_codes
-        self.term_event = term_event
-
-    async def check_and_process(self) -> bool:
-        if not self.mod_keys:
-            return False
-
-        active = False
-        tasks: list[Awaitable[None]] = []
-
-        # 설정된 ModKey들을 순회하며 물리적 눌림 확인
-        for k, v in self.mod_keys.items():
-            if KeyUtils.mod_key_pressed(k):
-                active = True
-                # 'Pass' 설정이 아닐 경우(다른 키로 매핑된 경우) 키 입력 시뮬레이션
-                if not v.get("pass") and (val := v.get("value")):
-                    if isinstance(val, str):
-                        tasks.append(
-                            self._sim_key(
-                                k,
-                                val,
-                                bool(v.get("include_modifier", True)),
-                            )
-                        )
-
-        # 매핑된 키 입력 병렬 실행
-        if tasks:
-            await asyncio.gather(*tasks)
-
-        return active
-
-    async def _sim_key(
-        self,
-        modifier_name: str,
-        key_name: str,
-        include_modifier: bool = True,
-    ) -> None:
-        norm_key = _normalize_key_name(self.key_codes, key_name)
-        if not norm_key:
-            return
-        code = self.key_codes.get(norm_key)
-        if code is None:
-            return
-
-        modifier_key = {
-            "alt": "Alt",
-            "ctrl": "Ctrl",
-            "shift": "Shift",
-        }.get(modifier_name.lower(), "")
-        modifier_code = self.key_codes.get(modifier_key) if modifier_key else None
-        strip_modifier_code = (
-            modifier_code
-            if (
-                self.os_type == "Windows"
-                and not include_modifier
-                and modifier_code is not None
-            )
-            else None
-        )
-
-        tracked = False
-        lock = self.key_lock
-        pressed_keys = self.pressed_keys
-        pressed_key_codes = self.pressed_key_codes
-        if lock is not None and pressed_keys is not None and pressed_key_codes is not None:
-            with lock:
-                if norm_key in pressed_keys:
-                    return
-                pressed_keys.add(norm_key)
-                pressed_key_codes[norm_key] = code
-            tracked = True
-
-        down = False
-        release_failed = False
-        try:
-            if strip_modifier_code is not None:
-                self.sim.release(strip_modifier_code)
-                await self._wait_hold_async(0.01)
-            self.sim.press(code)
-            down = True
-            await self._wait_hold_async(random.uniform(*self.press_time))
-        finally:
-            if down:
-                try:
-                    self.sim.release(code)
-                except Exception as exc:
-                    release_failed = True
-                    logger.warning(
-                        f"Modification key release failed for {norm_key!r}: {exc}"
-                    )
-            if strip_modifier_code is not None and KeyUtils.mod_key_pressed(
-                modifier_name
-            ):
-                try:
-                    await self._wait_hold_async(0.01)
-                    self.sim.press(strip_modifier_code)
-                except Exception as exc:
-                    logger.warning(
-                        f"Failed to restore modifier {modifier_name!r}: {exc}"
-                    )
-            if tracked and lock is not None and pressed_keys is not None and pressed_key_codes is not None:
-                with lock:
-                    if release_failed:
-                        pressed_keys.add(norm_key)
-                        pressed_key_codes[norm_key] = code
-                    else:
-                        pressed_keys.discard(norm_key)
-                        pressed_key_codes.pop(norm_key, None)
-    async def _wait_hold_async(
-        self, duration: float, check_interval: float = 0.02
-    ) -> None:
-        """Hold duration, aborting early when processor term_event is set."""
-        if duration <= 0:
-            return
-        end_time = time.monotonic() + duration
-        term = self.term_event
-        while time.monotonic() < end_time:
-            if term is not None and term.is_set():
-                break
-            remaining = end_time - time.monotonic()
-            if remaining <= 0:
-                break
-            await asyncio.sleep(min(check_interval, remaining))
-
-
-class _RepeatedErrorLog:
-    """실행 루프에서 반복되는 오류 로그를 시간으로 묶는다.
-
-    오류 메시지가 매번 달라지거나 성공과 번갈아 나도 로그 양이 사이클 수에
-    비례하지 않도록, traceback과 복구 줄을 각각 REPORT_INTERVAL_S에 한 번까지만
-    남긴다. 그 사이 실패는 예외 종류별 횟수와 마지막 메시지를 모아 다음 줄에 붙인다.
-    """
-
-    REPORT_INTERVAL_S = 60.0
-
-    def __init__(self, label: str) -> None:
-        self.label = label
-        self._failing = False
-        self._recovery_pending = False
-        self._unreported: Counter[str] = Counter()
-        self._last_unreported = ""
-        self._error_at: float | None = None
-        self._recovery_at: float | None = None
-
-    def _due(self, last: float | None, now: float) -> bool:
-        # 시스템 시계를 뒤로 돌린 경우(now < last)에도 다시 남길 수 있게 한다.
-        return last is None or now < last or now - last >= self.REPORT_INTERVAL_S
-
-    def _take_suffix(self) -> str:
-        if not self._unreported:
-            return ""
-        total = sum(self._unreported.values())
-        kinds = ", ".join(f"{name}x{count}" for name, count in self._unreported.items())
-        suffix = (
-            f" (+{total} more failures since last report: {kinds};"
-            f" last: {self._last_unreported})"
-        )
-        self._unreported.clear()
-        self._last_unreported = ""
-        return suffix
-
-    def failed(self, exc: Exception, now: float) -> None:
-        self._failing = True
-        self._recovery_pending = False
-        if self._due(self._error_at, now):
-            logger.opt(exception=exc).error(f"{self.label}: {exc}{self._take_suffix()}")
-            self._error_at = now
-        else:
-            self._unreported[type(exc).__name__] += 1
-            self._last_unreported = f"{type(exc).__name__}: {exc}"
-
-    def succeeded(self, now: float) -> None:
-        if self._failing:
-            self._failing = False
-            self._recovery_pending = True
-        # 복구 줄을 미뤘으면 다음 성공 사이클에서 남긴다. 마지막 줄이 오류로 남지 않게 한다.
-        if self._recovery_pending and self._due(self._recovery_at, now):
-            logger.info(f"{self.label}: recovered{self._take_suffix()}")
-            self._recovery_at = now
-            self._recovery_pending = False
-
-    def flush(self) -> None:
-        """루프가 끝날 때 아직 남기지 못한 실패 횟수를 내보낸다."""
-        if self._unreported:
-            logger.error(f"{self.label}: stopped{self._take_suffix()}")
 
 
 class KeystrokeProcessor:
@@ -589,7 +261,7 @@ class KeystrokeProcessor:
         if e.wait_action:
             return None
         raw_key = e.key_to_enter
-        key = _normalize_key_name(self.key_codes, raw_key) if raw_key else None
+        key = normalize_key_name(self.key_codes, raw_key) if raw_key else None
         if raw_key and raw_key.strip() and key is None:
             self._warn_unsupported_key(e.event_name or "Unknown", raw_key.strip())
         return key
@@ -869,8 +541,8 @@ class KeystrokeProcessor:
         proc_check_interval = 0.3
         backend = open_screen_backend(self.main_capture_groups)
         self._screen_backend = backend
-        mod_errors = _RepeatedErrorLog("Modifier key handling failed")
-        capture_errors = _RepeatedErrorLog("Capture failed")
+        mod_errors = RepeatedErrorLog("Modifier key handling failed")
+        capture_errors = RepeatedErrorLog("Capture failed")
         try:
             while not self._should_stop():
                 current_time = time.monotonic()
@@ -1074,7 +746,7 @@ class KeystrokeProcessor:
             checkpoints = tuple(
                 (
                     tuple(pt.get("pos", (None, None))),
-                    _pixel_from_object(pt.get("color")),
+                    pixel_from_object(pt.get("color")),
                 )
                 for pt in evt.get("check_points", [])
             )
@@ -1086,7 +758,7 @@ class KeystrokeProcessor:
             )
         else:
             ref = evt.get("ref_bgr")
-            ref_bgr = _pixel_from_object(ref) if ref is not None else None
+            ref_bgr = pixel_from_object(ref) if ref is not None else None
             match_sig = ("pixel", ref_bgr)
 
         conds = evt.get("conds", {})
