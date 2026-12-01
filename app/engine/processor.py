@@ -1,6 +1,4 @@
 import asyncio
-import ctypes
-import importlib
 import os
 import platform
 import random
@@ -10,7 +8,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, NotRequired, Protocol, TypedDict, cast
+from typing import NotRequired, Protocol, TypedDict, cast
 
 from loguru import logger
 from PIL import Image
@@ -33,12 +31,12 @@ from app.engine.screen_backend import (
     create_screen_backend,
     open_screen_backend,
 )
+from app.platform.key_injector import KeySimulator
 from app.platform.keys import KeyUtils
 from app.platform.system import MonitorUtils, ProcessUtils
 
 Pixel = tuple[int, int, int]
 Rect = dict[str, int]
-KeyAction = Callable[[int], None]
 ImageBytes = bytes | bytearray | memoryview
 
 
@@ -219,221 +217,6 @@ def _normalize_key_name(
         if k.lower() == lower:
             return k
     return None
-
-
-def _noop_key_action(_code: int) -> None:
-    return None
-
-
-# user32 SendInput / MapVirtualKey constants
-_INPUT_KEYBOARD = 1
-_KEYEVENTF_EXTENDEDKEY = 0x0001
-_KEYEVENTF_KEYUP = 0x0002
-_KEYEVENTF_SCANCODE = 0x0008
-_MAPVK_VK_TO_VSC = 0
-
-# Navigation / editing VKs that require KEYEVENTF_EXTENDEDKEY on many layouts.
-_WINDOWS_EXTENDED_VKS = frozenset(
-    {
-        0x21,  # Page Up
-        0x22,  # Page Down
-        0x23,  # End
-        0x24,  # Home
-        0x25,  # Left
-        0x26,  # Up
-        0x27,  # Right
-        0x28,  # Down
-        0x2D,  # Insert
-        0x2E,  # Delete
-    }
-)
-
-# Fixed Win32 widths so MSVC layout holds on both LLP64 (Windows) and LP64 hosts.
-_WIN_WORD = ctypes.c_uint16
-_WIN_DWORD = ctypes.c_uint32
-_WIN_LONG = ctypes.c_int32
-_WIN_ULONG_PTR = (
-    ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
-)
-
-_win_user32_ready = False
-
-
-class _KEYBDINPUT(ctypes.Structure):
-    _fields_ = (
-        ("wVk", _WIN_WORD),
-        ("wScan", _WIN_WORD),
-        ("dwFlags", _WIN_DWORD),
-        ("time", _WIN_DWORD),
-        ("dwExtraInfo", _WIN_ULONG_PTR),
-    )
-
-
-class _MOUSEINPUT(ctypes.Structure):
-    _fields_ = (
-        ("dx", _WIN_LONG),
-        ("dy", _WIN_LONG),
-        ("mouseData", _WIN_DWORD),
-        ("dwFlags", _WIN_DWORD),
-        ("time", _WIN_DWORD),
-        ("dwExtraInfo", _WIN_ULONG_PTR),
-    )
-
-
-class _HARDWAREINPUT(ctypes.Structure):
-    _fields_ = (
-        ("uMsg", _WIN_DWORD),
-        ("wParamL", _WIN_WORD),
-        ("wParamH", _WIN_WORD),
-    )
-
-
-class _INPUT_UNION(ctypes.Union):
-    _fields_ = (
-        ("ki", _KEYBDINPUT),
-        ("mi", _MOUSEINPUT),
-        ("hi", _HARDWAREINPUT),
-    )
-
-
-class _INPUT(ctypes.Structure):
-    _fields_ = (
-        ("type", _WIN_DWORD),
-        ("union", _INPUT_UNION),
-    )
-
-
-def _windows_use_scancode_path() -> bool:
-    """Optional KEYEVENTF_SCANCODE-centric inject path (KEYSIM_WIN_SCANCODE=1)."""
-    raw = os.getenv("KEYSIM_WIN_SCANCODE", "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
-
-
-def _windows_is_extended_vk(code: int) -> bool:
-    return code in _WINDOWS_EXTENDED_VKS
-
-
-def _windows_expected_input_sizeof() -> int:
-    """MSVC sizeof(INPUT): 40 on 64-bit, 28 on 32-bit."""
-    return 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
-
-
-def _windows_user32() -> Any:
-    return ctypes.__dict__["windll"].user32
-
-
-def _configure_windows_input_apis() -> None:
-    """Bind SendInput/MapVirtualKey prototypes once."""
-    global _win_user32_ready
-    if _win_user32_ready:
-        return
-    user32 = _windows_user32()
-    map_virtual_key = user32.MapVirtualKeyW
-    send_input = user32.SendInput
-    map_virtual_key.argtypes = [ctypes.c_uint, ctypes.c_uint]
-    map_virtual_key.restype = ctypes.c_uint
-    send_input.argtypes = [ctypes.c_uint, ctypes.POINTER(_INPUT), ctypes.c_int]
-    send_input.restype = ctypes.c_uint
-    _win_user32_ready = True
-
-
-def _windows_map_vk_to_scan(code: int) -> int:
-    _configure_windows_input_apis()
-    map_virtual_key = cast(
-        Callable[[int, int], int], _windows_user32().MapVirtualKeyW
-    )
-    return int(map_virtual_key(int(code) & 0xFFFF, _MAPVK_VK_TO_VSC)) & 0xFF
-
-
-def _windows_build_keybdinput(code: int, *, key_up: bool) -> _KEYBDINPUT:
-    vk = int(code) & 0xFFFF
-    scan = _windows_map_vk_to_scan(vk)
-    flags = 0
-    if _windows_is_extended_vk(vk):
-        flags |= _KEYEVENTF_EXTENDEDKEY
-    if key_up:
-        flags |= _KEYEVENTF_KEYUP
-
-    prefer_scancode = _windows_use_scancode_path()
-    if prefer_scancode and scan == 0:
-        logger.warning(
-            f"MapVirtualKey returned 0 for vk=0x{vk:02X}; falling back to VK path"
-        )
-        prefer_scancode = False
-
-    if prefer_scancode:
-        # Scan-code path for titles that ignore virtual-key-only events.
-        flags |= _KEYEVENTF_SCANCODE
-        return _KEYBDINPUT(0, scan, flags, 0, 0)
-
-    # Default: SendInput with VK + scan code (still user32 low-level).
-    return _KEYBDINPUT(vk, scan, flags, 0, 0)
-
-
-def _windows_send_key(code: int, *, key_up: bool) -> None:
-    _configure_windows_input_apis()
-    send_input = cast(Callable[..., int], _windows_user32().SendInput)
-    inp = _INPUT(
-        type=_INPUT_KEYBOARD,
-        union=_INPUT_UNION(ki=_windows_build_keybdinput(code, key_up=key_up)),
-    )
-    cb_size = ctypes.sizeof(_INPUT)
-    expected = _windows_expected_input_sizeof()
-    if cb_size != expected:
-        logger.error(
-            f"INPUT sizeof mismatch: got {cb_size}, expected {expected} for this pointer width"
-        )
-    sent = int(send_input(1, ctypes.byref(inp), cb_size))
-    if sent != 1:
-        logger.warning(
-            f"SendInput returned {sent} for vk=0x{int(code) & 0xFFFF:02X} key_up={key_up}"
-        )
-
-
-def _windows_key_press(code: int) -> None:
-    _windows_send_key(code, key_up=False)
-
-
-def _windows_key_release(code: int) -> None:
-    _windows_send_key(code, key_up=True)
-
-
-def _darwin_key_event(code: int, pressed: bool) -> None:
-    quartz = importlib.import_module("Quartz")
-    source_create = cast(Callable[[object], object], quartz.CGEventSourceCreate)
-    create_event = cast(
-        Callable[[object, int, bool], object], quartz.CGEventCreateKeyboardEvent
-    )
-    post_event = cast(Callable[[object, object], None], quartz.CGEventPost)
-    source = source_create(quartz.kCGEventSourceStateHIDSystemState)
-    event = create_event(source, code, pressed)
-    if event is None:
-        logger.warning(
-            f"CGEventCreateKeyboardEvent failed for code={code} pressed={pressed}"
-        )
-        return
-    post_event(quartz.kCGHIDEventTap, event)
-
-
-def _darwin_key_press(code: int) -> None:
-    _darwin_key_event(code, True)
-
-
-def _darwin_key_release(code: int) -> None:
-    _darwin_key_event(code, False)
-
-
-class KeySimulator:
-    def __init__(self, os_type: str) -> None:
-        self.os_type = os_type
-        if os_type == "Windows":
-            self.press: KeyAction = _windows_key_press
-            self.release: KeyAction = _windows_key_release
-        elif os_type == "Darwin":
-            self.press = _darwin_key_press
-            self.release = _darwin_key_release
-        else:
-            self.press = self.release = _noop_key_action
 
 
 class ModificationKeyHandler:

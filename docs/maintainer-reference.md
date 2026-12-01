@@ -39,6 +39,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/domain/runtime_toggle.py` | 단축키 묶음 trigger 정규화·표시·검증 |
 | `app/domain/key_codes.py` | OS별 키 이름↔키 코드 표(`KeyCodes`). OS 호출 없음 |
 | `app/platform/keys.py` | `KeyUtils`(`KeyCodes` 상속): 실제 키 눌림 상태 조회(Quartz/`GetAsyncKeyState`) |
+| `app/platform/key_injector.py` | `KeySimulator`: OS 키 입력 주입(Windows `SendInput`, macOS Quartz `CGEventPost`) |
 | `app/platform/system.py` | 모니터·프로세스·macOS 권한·App Nap·Windows AppUserModelID(작업 표시줄 아이콘) 등 OS 서비스 |
 | `app/platform/mac_hotkey_tap.py`, `app/platform/mac_key_poll.py` | macOS 전역 단축키 CGEventTap과 폴링 폴백 |
 | `app/storage/app_state.py` | `app_state.json`(최근 선택·창 위치) 읽기·쓰기 |
