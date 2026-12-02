@@ -246,13 +246,9 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         self._build_gauge_conditions(self.gauge_cond_box)
         box.addWidget(self.gauge_cond_box)
 
-        # --- gauge (gauge events only) ---
-        self.gauge_box = QWidget()
-        self._build_gauge(self.gauge_box)
-        box.addWidget(self.gauge_box)
-
-        # --- screen ---
-        box.addWidget(section_label(txt("Screen", "화면")))
+        # --- screen (게이지는 첫 칸) ---
+        self.lbl_screen_section = section_label(txt("Screen", "화면"))
+        box.addWidget(self.lbl_screen_section)
         self.lbl_thumb = QLabel()
         self.lbl_thumb.setFrameShape(QFrame.Shape.StyledPanel)
         self.lbl_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -277,6 +273,13 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         buttons.addWidget(self.btn_clear_screen)
         buttons.addStretch(1)
         box.addLayout(buttons)
+
+        # --- gauge (gauge events only) ---
+        # 화면(첫 칸) 뒤에 둔다: 마지막 칸·점 위치 확인이 첫 칸을 전제로 한다.
+        # 상태·동작에서는 숨겨지므로 그쪽 순서는 그대로다.
+        self.gauge_box = QWidget()
+        self._build_gauge(self.gauge_box)
+        box.addWidget(self.gauge_box)
 
         # --- advanced ---
         self.btn_advanced = QToolButton()
@@ -413,6 +416,9 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
                 bool(self.model.profile.runtime_toggle_enabled) and not is_gauge
             )
             self.cond_box.setVisible(not is_gauge)
+            self.lbl_screen_section.setText(
+                txt("First cell", "첫 칸") if is_gauge else txt("Screen", "화면")
+            )
             self.btn_capture.setText(
                 txt("Capture first cell…", "첫 칸 캡처…")
                 if is_gauge

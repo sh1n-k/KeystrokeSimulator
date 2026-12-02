@@ -122,12 +122,8 @@ class GaugeSectionMixin(DetailPanelBase):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(tokens.SPACE_1)
         layout.addWidget(section_label(txt("Gauge", "게이지")))
+        # 고르는 순서대로: 마지막 칸 → 칸 수 → 빈 칸 색 → 점 위치 확인 → 급감(판정 기준)
         form = QFormLayout()
-        self.spin_gauge_cells = QSpinBox()
-        self.spin_gauge_cells.setRange(MIN_GAUGE_CELLS, MAX_GAUGE_CELLS)
-        self.spin_gauge_cells.setKeyboardTracking(False)
-        self.spin_gauge_cells.valueChanged.connect(self._on_gauge_cells_changed)
-        form.addRow(txt("Cells", "칸 수"), self.spin_gauge_cells)
         end_row = QHBoxLayout()
         self.lbl_gauge_end = QLabel()
         style.caption(self.lbl_gauge_end)
@@ -137,23 +133,11 @@ class GaugeSectionMixin(DetailPanelBase):
         end_row.addWidget(self.btn_gauge_end)
         end_row.addWidget(self.lbl_gauge_end, 1)
         form.addRow(txt("Last cell", "마지막 칸"), end_row)
-        drop_row = QHBoxLayout()
-        self.spin_drop_window = QSpinBox()
-        self.spin_drop_window.setRange(GAUGE_DROP_WINDOW_MIN_MS, GAUGE_DROP_WINDOW_MAX_MS)
-        self.spin_drop_window.setSingleStep(100)
-        self.spin_drop_window.setSuffix(" ms")
-        self.spin_drop_cells = QSpinBox()
-        self.spin_drop_cells.setRange(1, MAX_GAUGE_CELLS)
-        self.spin_drop_cells.setSuffix(txt(" cells", "칸"))
-        for spin in (self.spin_drop_window, self.spin_drop_cells):
-            spin.setKeyboardTracking(False)
-            spin.valueChanged.connect(self._on_gauge_drop_changed)
-        drop_row.addWidget(self.spin_drop_window)
-        drop_row.addWidget(QLabel(txt("within, drop ≥", "안에")))
-        drop_row.addWidget(self.spin_drop_cells)
-        drop_row.addWidget(QLabel(txt("", "이상 감소")))
-        drop_row.addStretch(1)
-        form.addRow(txt("Drop", "급감"), drop_row)
+        self.spin_gauge_cells = QSpinBox()
+        self.spin_gauge_cells.setRange(MIN_GAUGE_CELLS, MAX_GAUGE_CELLS)
+        self.spin_gauge_cells.setKeyboardTracking(False)
+        self.spin_gauge_cells.valueChanged.connect(self._on_gauge_cells_changed)
+        form.addRow(txt("Cells", "칸 수"), self.spin_gauge_cells)
         empty_row = QHBoxLayout()
         self.lbl_gauge_empty_swatch = QLabel()
         self.lbl_gauge_empty_swatch.setFixedSize(16, 16)
@@ -172,9 +156,8 @@ class GaugeSectionMixin(DetailPanelBase):
         empty_row.addWidget(self.lbl_gauge_empty, 1)
         empty_row.addWidget(self.btn_gauge_empty_clear)
         form.addRow(txt("Empty color", "빈 칸 색"), empty_row)
-        layout.addLayout(form)
         self.lbl_gauge_pick_error = error_label()
-        layout.addWidget(self.lbl_gauge_pick_error)
+        form.addRow(self.lbl_gauge_pick_error)
         probe_row = QHBoxLayout()
         self.btn_gauge_probe = QPushButton(txt("Check points", "점 위치 확인"))
         self.btn_gauge_probe.setAutoDefault(False)
@@ -189,11 +172,14 @@ class GaugeSectionMixin(DetailPanelBase):
         self.lbl_gauge_probe.setWordWrap(True)
         probe_row.addWidget(self.btn_gauge_probe)
         probe_row.addWidget(self.lbl_gauge_probe, 1)
-        layout.addLayout(probe_row)
+        form.addRow(probe_row)
         self.lbl_gauge_probe_image = QLabel()
         self.lbl_gauge_probe_image.setFrameShape(QFrame.Shape.StyledPanel)
         self.lbl_gauge_probe_image.hide()
-        layout.addWidget(self.lbl_gauge_probe_image, 0, Qt.AlignmentFlag.AlignLeft)
+        image_row = QHBoxLayout()
+        image_row.addWidget(self.lbl_gauge_probe_image)
+        image_row.addStretch(1)
+        form.addRow(image_row)
         self.lbl_gauge_probe_legend = QLabel(
             txt(
                 "Green: fill color · White: empty · Red: neither (can't read)",
@@ -203,14 +189,32 @@ class GaugeSectionMixin(DetailPanelBase):
         self.lbl_gauge_probe_legend.setWordWrap(True)
         style.caption(self.lbl_gauge_probe_legend)
         self.lbl_gauge_probe_legend.hide()
-        layout.addWidget(self.lbl_gauge_probe_legend)
+        form.addRow(self.lbl_gauge_probe_legend)
+        drop_row = QHBoxLayout()
+        self.spin_drop_window = QSpinBox()
+        self.spin_drop_window.setRange(GAUGE_DROP_WINDOW_MIN_MS, GAUGE_DROP_WINDOW_MAX_MS)
+        self.spin_drop_window.setSingleStep(100)
+        self.spin_drop_window.setSuffix(" ms")
+        self.spin_drop_cells = QSpinBox()
+        self.spin_drop_cells.setRange(1, MAX_GAUGE_CELLS)
+        self.spin_drop_cells.setSuffix(txt(" cells", "칸"))
+        for spin in (self.spin_drop_window, self.spin_drop_cells):
+            spin.setKeyboardTracking(False)
+            spin.valueChanged.connect(self._on_gauge_drop_changed)
+        drop_row.addWidget(self.spin_drop_window)
+        drop_row.addWidget(QLabel(txt("within, drop ≥", "안에")))
+        drop_row.addWidget(self.spin_drop_cells)
+        drop_row.addWidget(QLabel(txt("", "이상 감소")))
+        drop_row.addStretch(1)
+        form.addRow(txt("Drop", "급감"), drop_row)
+        layout.addLayout(form)
         hint = QLabel(
             txt(
-                "Capture the first cell with Capture… below: its color is the fill color. "
+                "Capture the first cell with Capture first cell… above: its color is the fill color. "
                 "Cells are spaced evenly from the first to the last cell and must fill "
                 "from the first cell. With an empty color, a cell that is neither color "
                 "(gauge hidden or covered) makes the gauge unreadable, so its conditions stay off.",
-                "첫 칸은 아래 화면의 캡처…로 지정합니다. 그 색이 채움 색입니다. "
+                "첫 칸은 위의 첫 칸 캡처…로 지정합니다. 그 색이 채움 색입니다. "
                 "칸은 첫 칸부터 마지막 칸까지 같은 간격이며, 첫 칸부터 채워져야 합니다. "
                 "빈 칸 색을 정하면 두 색 모두 아닌 칸(게이지가 사라지거나 가려짐)이 있을 때 "
                 "읽을 수 없음으로 보고 게이지 조건을 모두 끕니다.",
