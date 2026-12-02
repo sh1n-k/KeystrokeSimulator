@@ -156,6 +156,13 @@ class GaugeSectionMixin(DetailPanelBase):
         empty_row.addWidget(self.lbl_gauge_empty, 1)
         empty_row.addWidget(self.btn_gauge_empty_clear)
         form.addRow(txt("Empty color", "빈 칸 색"), empty_row)
+        self.lbl_gauge_hidden_warn = QLabel()
+        self.lbl_gauge_hidden_warn.setWordWrap(True)
+        self.lbl_gauge_hidden_warn.setStyleSheet(
+            f"color: {style.status_colors('warn')[1]};"
+        )
+        self.lbl_gauge_hidden_warn.hide()
+        form.addRow(self.lbl_gauge_hidden_warn)
         self.lbl_gauge_pick_error = error_label()
         form.addRow(self.lbl_gauge_pick_error)
         probe_row = QHBoxLayout()
@@ -251,6 +258,9 @@ class GaugeSectionMixin(DetailPanelBase):
             self.lbl_gauge_empty_swatch.setStyleSheet("border: 1px solid palette(mid);")
             self.lbl_gauge_empty.setText(txt("Not set", "지정 안 됨"))
         self.btn_gauge_empty_clear.setEnabled(empty is not None)
+        warning = self.model.gauge_hidden_warning(event)
+        self.lbl_gauge_hidden_warn.setText(warning)
+        self.lbl_gauge_hidden_warn.setVisible(bool(warning))
         running = self.running_getter()
         self.btn_gauge_probe.setEnabled(
             bool(self.model.gauge_points(event))

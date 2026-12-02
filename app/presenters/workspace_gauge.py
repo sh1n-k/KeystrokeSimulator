@@ -17,6 +17,7 @@ from app.domain.gauge import (
     gauge_cell_points,
     gauge_condition_valid,
     gauge_start_position,
+    hidden_gauge_risks,
     rescale_gauge_conditions,
 )
 from app.engine.gauge_probe import GaugeProbe, GaugeProbeRequest, run_gauge_probe
@@ -184,6 +185,26 @@ class WorkspaceGauge(WorkspaceState):
         event.gauge_drop_window_ms = window_ms
         event.gauge_drop_cells = cells
         self._event_changed()
+
+    def gauge_hidden_warning(self, event: EventModel) -> str:
+        """빈 칸 색이 없어 게이지가 사라지면 0으로 읽혀 켜질 동작이 있을 때의 경고."""
+        if not event.is_gauge():
+            return ""
+        names = sorted(
+            hidden_gauge_risks(event, self.profile.event_list), key=natural_key
+        )
+        if not names:
+            return ""
+        shown = ", ".join(names[:2])
+        if len(names) > 2:
+            shown += txt(" and {n} more", " 외 {n}개", n=len(names) - 2)
+        return txt(
+            "No empty color: if the gauge disappears it reads 0, so these may run: "
+            "{names}. Pick an empty cell.",
+            "빈 칸 색이 없어 게이지가 사라지면 0으로 읽히고, 이때 다음이 실행될 수 "
+            "있습니다: {names}. 빈 칸을 지정하세요.",
+            names=shown,
+        )
 
     def gauge_condition_rows(
         self, event: EventModel

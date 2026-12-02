@@ -138,6 +138,32 @@ def gauge_condition_matches(
     return True
 
 
+def true_when_hidden(condition: GaugeCondition) -> bool:
+    """빈 칸 색이 없을 때 바가 사라지면(0으로 읽힘) 참이 되는 조건인지.
+
+    사라진 직후는 급감이 참이고 창 시간이 지나면 거짓이므로 둘 다 본다.
+    """
+    return gauge_condition_matches(condition, 0, True) or gauge_condition_matches(
+        condition, 0, False
+    )
+
+
+def hidden_gauge_risks(gauge: EventModel, events: Iterable[EventModel]) -> list[str]:
+    """빈 칸 색이 없는 게이지가 사라지면 켜지는 게이지 조건을 가진 이벤트 이름들.
+
+    빈 칸 색이 없으면 '진짜 0'과 '바가 안 보임'을 구별할 수 없다. 사용 여부는
+    보지 않는다(나중에 켜면 바로 위험해진다).
+    """
+    if gauge.gauge_empty_value is not None or not gauge.event_name:
+        return []
+    names: list[str] = []
+    for event in events:
+        condition = event.gauge_conditions.get(gauge.event_name)
+        if event is not gauge and condition is not None and true_when_hidden(condition):
+            names.append(event.event_name or "")
+    return names
+
+
 def gauge_condition_valid(condition: GaugeCondition) -> bool:
     if condition.min_cells is None and condition.max_cells is None and condition.drop is None:
         return False

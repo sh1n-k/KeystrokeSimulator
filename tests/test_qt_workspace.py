@@ -613,6 +613,14 @@ class TestEditing(WorkspaceWindowCase):
         percent = table.cellWidget(0, 1).findChild(QLabel, "gauge_percent")
         self.assertEqual(percent.text(), "≤80%")
 
+        # 빈 칸 색이 있으면 경고하지 않고, 지우면 0에서 켜지는 동작(loose)을 알린다.
+        self.ws.tree.select([hp])
+        self.assertTrue(detail.lbl_gauge_hidden_warn.isHidden())
+        detail.btn_gauge_empty_clear.click()
+        self.assertIsNone(hp.gauge_empty_value)
+        self.assertFalse(detail.lbl_gauge_hidden_warn.isHidden())
+        self.assertIn("loose", detail.lbl_gauge_hidden_warn.text())
+
         # 칸 수를 바꾸면 조건이 같은 비율로 옮겨진다(5칸의 ≤4 → 3칸의 ≤2).
         self.ws.tree.select([hp])
         detail.spin_gauge_cells.setValue(3)

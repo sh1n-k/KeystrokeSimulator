@@ -110,6 +110,32 @@ class TestGaugeCondition(unittest.TestCase):
         self.assertEqual(gauge_value_text("HP", 1, 8), "HP 1/8 (13%)")
 
 
+class TestHiddenGaugeRisks(unittest.TestCase):
+    def test_true_when_hidden(self):
+        from app.domain.gauge import true_when_hidden
+
+        for cond in (
+            GaugeCondition(max_cells=3),
+            GaugeCondition(min_cells=0, max_cells=5),
+            GaugeCondition(drop=True),
+            GaugeCondition(max_cells=3, drop=False),
+        ):
+            self.assertTrue(true_when_hidden(cond), cond)
+        for cond in (GaugeCondition(min_cells=7), GaugeCondition(min_cells=4, max_cells=6)):
+            self.assertFalse(true_when_hidden(cond), cond)
+
+    def test_risky_events_only_without_empty_color(self):
+        from app.domain.gauge import hidden_gauge_risks
+
+        gauge = _gauge()
+        low = EventModel(event_name="Potion", gauge_conditions={"HP": GaugeCondition(max_cells=3)})
+        high = EventModel(event_name="Attack", gauge_conditions={"HP": GaugeCondition(min_cells=7)})
+        other = EventModel(event_name="Mana", gauge_conditions={"MP": GaugeCondition(max_cells=3)})
+        events = [gauge, low, high, other]
+        self.assertEqual(hidden_gauge_risks(gauge, events), ["Potion"])
+        self.assertEqual(hidden_gauge_risks(_gauge(gauge_empty_value=(60, 60, 60)), events), [])
+
+
 class TestGaugeModel(unittest.TestCase):
     def test_gauge_needs_end_and_cells(self):
         self.assertTrue(_gauge().has_processor_inputs())
