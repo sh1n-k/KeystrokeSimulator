@@ -48,6 +48,8 @@ def _mutated_event(field_name: str) -> EventModel:
         evt.runtime_toggle_member = True
     elif field_name == "wait_action":
         evt.wait_action = True
+    elif field_name == "cooldown_ms":
+        evt.cooldown_ms = 1500
     elif field_name == "gauge_end_position":
         evt.gauge_end_position = (50, 60)
     elif field_name == "gauge_empty_value":

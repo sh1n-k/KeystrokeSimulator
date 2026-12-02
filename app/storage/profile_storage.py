@@ -24,7 +24,7 @@ from app.domain.gauge import (
     gauge_condition_valid,
 )
 from app.domain.profile_events import next_available_event_name
-from app.domain.validation import normalized_event_name
+from app.domain.validation import MAX_COOLDOWN_MS, normalized_event_name
 from app.domain.runtime_toggle import normalize_runtime_toggle_trigger
 from app.storage.json_objects import as_object_dict, write_text_atomic
 from app.utils.i18n import txt
@@ -60,6 +60,7 @@ _EVENT_KEYS = frozenset(
         "conditions",
         "runtime_toggle_member",
         "wait_action",
+        "cooldown_ms",
         "held_screenshot",
         "gauge_end_position",
         "gauge_empty_value",
@@ -355,6 +356,7 @@ def event_to_dict(evt: EventModel) -> dict[str, object]:
         "conditions": dict(evt.conditions or {}),
         "runtime_toggle_member": bool(evt.runtime_toggle_member),
         "wait_action": bool(evt.wait_action),
+        "cooldown_ms": int(evt.cooldown_ms or 0),
         "held_screenshot": held_payload,
         "gauge_end_position": list(evt.gauge_end_position or []) or None,
         "gauge_empty_value": list(evt.gauge_empty_value or []) or None,
@@ -404,6 +406,7 @@ def event_from_dict(d: Mapping[str, object]) -> EventModel:
         conditions=_to_conditions(d.get("conditions")),
         runtime_toggle_member=bool(d.get("runtime_toggle_member", False)),
         wait_action=bool(d.get("wait_action", False)),
+        cooldown_ms=_clamped_int(d.get("cooldown_ms", 0), 0, 0, MAX_COOLDOWN_MS),
         gauge_end_position=_to_xy(d.get("gauge_end_position")),
         gauge_empty_value=_to_rgba(d.get("gauge_empty_value")),
         gauge_cells=_clamped_int(

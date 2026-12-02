@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterable, Mapping
 
 from app.domain.models import EventModel
@@ -6,6 +7,10 @@ MIN_PRESS_DURATION_MS = 50
 MIN_RANDOMIZATION_MS = 30
 MIN_REGION_SIZE = 20
 MAX_REGION_SIZE = 1000
+# 쿨다운은 초 단위(소수점 2자리)로 입력받고 ms 정수로 저장한다.
+MAX_COOLDOWN_MS = 999_990
+# 빈 값, 정수부 최대 3자리, 소수부 최대 2자리("1.", ".5" 허용).
+COOLDOWN_SECONDS_PATTERN = r"(\d{1,3}(\.\d{0,2})?|\.\d{1,2})?"
 
 
 def normalized_event_name(name: object) -> str:
@@ -106,6 +111,22 @@ def timing_is_valid(duration_ms: int | None, randomization_ms: int | None) -> bo
     return not (
         duration_ms and randomization_ms and randomization_ms < MIN_RANDOMIZATION_MS
     )
+
+
+def cooldown_ms_from_seconds_text(text: str) -> int | None:
+    """초 입력("1.25")을 ms 정수로. 빈 값은 0, 형식에 맞지 않으면 None."""
+    text = text.strip()
+    if not re.fullmatch(COOLDOWN_SECONDS_PATTERN, text):
+        return None
+    whole, _, frac = text.partition(".")
+    return int(whole or 0) * 1000 + int((frac + "000")[:3])
+
+
+def cooldown_seconds_text(cooldown_ms: int) -> str:
+    """ms 정수를 초 입력 칸 표시("1.5")로. 0은 빈 값."""
+    if cooldown_ms <= 0:
+        return ""
+    return f"{cooldown_ms / 1000:.2f}".rstrip("0").rstrip(".")
 
 
 def settings_number_entry_valid(value: str) -> bool:

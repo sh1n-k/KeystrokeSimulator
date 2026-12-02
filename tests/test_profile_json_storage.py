@@ -521,6 +521,13 @@ class TestEventRoundtrip(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 event_from_dict({"event_name": "X", "gauge_conditions": bad})
 
+    def test_cooldown_roundtrip_default_and_clamp(self):
+        restored = event_from_dict(event_to_dict(EventModel(event_name="R", cooldown_ms=1500)))
+        self.assertEqual(restored.cooldown_ms, 1500)
+        self.assertEqual(event_from_dict({"event_name": "Old"}).cooldown_ms, 0)
+        self.assertEqual(event_from_dict({"cooldown_ms": -5}).cooldown_ms, 0)
+        self.assertEqual(event_from_dict({"cooldown_ms": 10**9}).cooldown_ms, 999_990)
+
     def test_wait_action_defaults_false_when_missing(self):
         restored = event_from_dict({"event_name": "Old", "key_to_enter": "A"})
         self.assertFalse(restored.wait_action)

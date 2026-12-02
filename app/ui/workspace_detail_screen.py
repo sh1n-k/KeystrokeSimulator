@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import cast
 
-from PySide6.QtGui import QIntValidator, QPixmap
+from PySide6.QtCore import QRegularExpression
+from PySide6.QtGui import QIntValidator, QPixmap, QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -23,7 +24,13 @@ from app.domain.capture_render import render_overlay
 from app.domain.event_editing import capture_from_event
 from app.domain.models import Position
 from app.domain.profile_events import event_has_screen
-from app.domain.validation import MAX_REGION_SIZE, MIN_REGION_SIZE
+from app.domain.validation import (
+    COOLDOWN_SECONDS_PATTERN,
+    MAX_REGION_SIZE,
+    MIN_REGION_SIZE,
+    cooldown_ms_from_seconds_text,
+    cooldown_seconds_text,
+)
 from app.ui import tokens
 from app.ui import style
 from app.ui.workspace_detail_base import (
@@ -70,6 +77,30 @@ class ScreenSectionMixin(DetailPanelBase):
         box.addWidget(hint)
         self.lbl_timing_error = error_label()
         box.addWidget(self.lbl_timing_error)
+
+        cooldown_form = QFormLayout()
+        self.entry_cooldown = QLineEdit()
+        self.entry_cooldown.setValidator(
+            QRegularExpressionValidator(
+                QRegularExpression(COOLDOWN_SECONDS_PATTERN), parent
+            )
+        )
+        self.entry_cooldown.setMaximumWidth(80)
+        self.entry_cooldown.editingFinished.connect(self._commit_cooldown)
+        self.lbl_cooldown = QLabel(txt("Cooldown (s, 0.01 steps)", "쿨다운 (초, 소수점 2자리)"))
+        cooldown_form.addRow(self.lbl_cooldown, self.entry_cooldown)
+        box.addLayout(cooldown_form)
+        self.lbl_cooldown_hint = QLabel(
+            txt(
+                "After the key is released, this action does not press again "
+                "until the cooldown ends. Blank means none.",
+                "키를 뗀 뒤 쿨다운이 끝날 때까지 이 동작을 다시 누르지 않습니다. "
+                "비워 두면 없음.",
+            )
+        )
+        self.lbl_cooldown_hint.setWordWrap(True)
+        style.caption(self.lbl_cooldown_hint)
+        box.addWidget(self.lbl_cooldown_hint)
 
         self.chk_invert = QCheckBox(
             txt("Trigger when the color differs", "색이 다를 때")
@@ -166,6 +197,14 @@ class ScreenSectionMixin(DetailPanelBase):
                 if event.randomization_ms is None
                 else str(int(event.randomization_ms))
             )
+        if not self.entry_cooldown.hasFocus():
+            self.entry_cooldown.setText(
+                cooldown_seconds_text(int(event.cooldown_ms or 0))
+            )
+        # 쿨다운은 키를 누르는 동작에만 쓴다(상태·대기 동작은 키를 누르지 않는다).
+        presses_key = bool(event.execute_action) and not event.wait_action
+        for widget in (self.lbl_cooldown, self.entry_cooldown, self.lbl_cooldown_hint):
+            widget.setEnabled(presses_key)
         self.chk_invert.setChecked(bool(event.invert_match))
         self.chk_invert.setEnabled(event_has_screen(event))
         is_region = event.match_mode == "region"
@@ -188,6 +227,7 @@ class ScreenSectionMixin(DetailPanelBase):
         customized = bool(
             event.press_duration_ms
             or event.randomization_ms
+            or event.cooldown_ms
             or event.invert_match
             or event.match_mode == "region"
         )
@@ -220,6 +260,14 @@ class ScreenSectionMixin(DetailPanelBase):
             )
             return
         set_message(self.lbl_timing_error, "")
+
+    def _commit_cooldown(self) -> None:
+        event = self.current
+        if event is None or self._syncing:
+            return
+        cooldown_ms = cooldown_ms_from_seconds_text(self.entry_cooldown.text())
+        if cooldown_ms is not None:
+            self.model.set_event_cooldown(event, cooldown_ms)
 
     def _on_invert_changed(self, checked: bool) -> None:
         if self.current is None or self._syncing:

@@ -6,7 +6,7 @@ raw 매칭 상태와 상태 스냅숏을 넘기고, 결과로 유효 상태와 �
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING
 
 from app.domain.gauge import gauge_condition_matches
@@ -159,6 +159,7 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
         evt.get("key"),
         evt.get("dur"),
         evt.get("rand"),
+        evt.get("cooldown_s"),
         evt.get("group"),
         evt.get("priority"),
         cond_sig,
@@ -186,11 +187,14 @@ def decide_cycle(
     runtime_toggle_active: bool,
     gauge_values: Mapping[str, int | None],
     gauge_dropping: Mapping[str, bool],
+    cooling: Collection[str] = frozenset(),
 ) -> tuple[dict[str, bool], list[EventData]]:
     """한 사이클의 (유효 상태, 키를 실행할 동작).
 
     화면 없는 이벤트는 raw match를 True로 두고 조건만으로 판정한다. 상태
     (exec=False)는 조건에만 쓰이고, 동작만 그룹 우선순위와 중복 제거를 거친다.
+    쿨다운 중인 동작(cooling)은 유효 상태는 그대로 두고 실행 후보에서만 빠져,
+    같은 그룹의 다음 순위가 대신 실행될 수 있다.
     """
     match_states = dict(capture_match_states)
     for evt in events:
@@ -204,5 +208,9 @@ def decide_cycle(
         gauge_values=gauge_values,
         gauge_dropping=gauge_dropping,
     )
-    executable = [evt for evt in events if evt["exec"] and states.get(evt["name"], False)]
+    executable = [
+        evt
+        for evt in events
+        if evt["exec"] and states.get(evt["name"], False) and evt["name"] not in cooling
+    ]
     return states, dedupe_events_for_execution(select_by_group_priority(executable))

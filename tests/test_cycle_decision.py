@@ -21,7 +21,9 @@ def _evt(name, conds=None, **kwargs):
     return d
 
 
-def _decide(events, matches, base=None, *, toggle=False, values=None, dropping=None):
+def _decide(
+    events, matches, base=None, *, toggle=False, values=None, dropping=None, cooling=()
+):
     states, chosen = decide_cycle(
         events,
         matches,
@@ -29,6 +31,7 @@ def _decide(events, matches, base=None, *, toggle=False, values=None, dropping=N
         runtime_toggle_active=toggle,
         gauge_values=values or {},
         gauge_dropping=dropping or {},
+        cooling=cooling,
     )
     return states, [evt["name"] for evt in chosen]
 
@@ -107,6 +110,18 @@ class TestDecideCycle(unittest.TestCase):
         events = [_evt("R", conds={"Other": True})]
         self.assertEqual(_decide(events, {"R": True}, base={"Other": True})[1], ["R"])
         self.assertEqual(_decide(events, {"R": True}, base={})[1], [])
+
+
+    def test_cooling_action_keeps_state_but_lets_next_in_group_run(self):
+        events = [
+            _evt("Top", group="g", priority=0, key="B"),
+            _evt("Next", group="g", priority=1, key="C"),
+            _evt("Dependent", conds={"Top": True}, key="D"),
+        ]
+        matches = {e["name"]: True for e in events}
+        states, chosen = _decide(events, matches, cooling={"Top"})
+        self.assertTrue(states["Top"])
+        self.assertEqual(sorted(chosen), ["Dependent", "Next"])
 
 
 if __name__ == "__main__":

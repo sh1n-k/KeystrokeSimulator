@@ -1,6 +1,28 @@
 import unittest
 
-from app.domain.validation import settings_number_entry_valid
+from app.domain.validation import (
+    cooldown_ms_from_seconds_text,
+    cooldown_seconds_text,
+    settings_number_entry_valid,
+)
+
+
+class TestCooldownSecondsText(unittest.TestCase):
+    def test_seconds_text_to_ms(self):
+        cases = {"": 0, "0": 0, "1": 1000, "1.": 1000, "1.5": 1500, "0.25": 250,
+                 ".05": 50, "999.99": 999_990}
+        for text, ms in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(cooldown_ms_from_seconds_text(text), ms)
+        for bad in (".", "1.234", "1000", "-1", "1,5", "abc"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(cooldown_ms_from_seconds_text(bad))
+
+    def test_ms_to_seconds_text(self):
+        cases = {0: "", 50: "0.05", 1000: "1", 1500: "1.5", 1250: "1.25"}
+        for ms, text in cases.items():
+            with self.subTest(ms=ms):
+                self.assertEqual(cooldown_seconds_text(ms), text)
 
 
 class TestValidateNumeric(unittest.TestCase):

@@ -9,6 +9,7 @@ from app.domain.event_editing import apply_capture, clamp_region, clear_capture
 from app.domain.models import EventModel
 from app.domain.profile_events import rename_condition_references
 from app.domain.validation import (
+    MAX_COOLDOWN_MS,
     condition_cycle_if_added,
     event_name_taken,
     normalized_event_name,
@@ -219,6 +220,14 @@ class WorkspaceEventEditing(WorkspaceState):
         event.randomization_ms = randomization_ms
         self._event_changed()
         return True
+
+    def set_event_cooldown(self, event: EventModel, cooldown_ms: int | None) -> None:
+        """비우면 쿨다운 없음(0). 범위 밖 값은 0~최대로 줄인다."""
+        value = max(0, min(MAX_COOLDOWN_MS, int(cooldown_ms or 0)))
+        if value == int(event.cooldown_ms or 0):
+            return
+        event.cooldown_ms = value
+        self._event_changed()
 
     def set_match_mode(self, event: EventModel, mode: str) -> None:
         if event.is_gauge() or mode == (event.match_mode or "pixel"):

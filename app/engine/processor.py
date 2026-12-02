@@ -20,7 +20,7 @@ from app.domain.gauge import (
     gauge_value_from_states,
 )
 from app.domain.models import EventModel, GaugeCondition, ModificationKeys, UserSettings
-from app.engine.cycle_decision import decide_cycle
+from app.engine.cycle_decision import decide_cycle, event_execution_signature
 from app.engine.image_frame import ImageFrame, Pixel
 from app.engine.modification_keys import ModificationKeyHandler, normalize_key_name
 from app.engine.repeated_error_log import RepeatedErrorLog
@@ -53,6 +53,8 @@ class EventData(TypedDict):
     center_y: int
     dur: float | None
     rand: float | None
+    # 키를 뗀 뒤 다시 누르지 않는 시간(초). 0이면 없음.
+    cooldown_s: NotRequired[float]
     exec: bool
     group: str | None
     priority: int
@@ -158,6 +160,8 @@ class KeystrokeProcessor:
         self.runtime_toggle_active = False
         self._roi_warn_logged: set[str] = set()
         self._unsupported_key_warned: set[str] = set()
+        # 동작 이름 → 다시 누를 수 있는 시각(time.monotonic). 실행 루프에서만 쓴다.
+        self._cooldown_until: dict[str, float] = {}
         self._init_gauge_state()
 
         self.mod_handler = ModificationKeyHandler(
@@ -286,6 +290,7 @@ class KeystrokeProcessor:
                         "center_y": 0,
                         "dur": e.press_duration_ms,
                         "rand": e.randomization_ms,
+                        "cooldown_s": self._cooldown_seconds(e),
                         "exec": e.execute_action,
                         "group": e.group_id,
                         "priority": e.priority,
@@ -326,6 +331,7 @@ class KeystrokeProcessor:
                 "center_y": center_y,
                 "dur": e.press_duration_ms,
                 "rand": e.randomization_ms,
+                "cooldown_s": self._cooldown_seconds(e),
                 "exec": e.execute_action,
                 "group": e.group_id,
                 "priority": e.priority,
@@ -396,6 +402,10 @@ class KeystrokeProcessor:
             events_data.append(evt_data)
 
         return events_data
+
+    @staticmethod
+    def _cooldown_seconds(e: EventModel) -> float:
+        return max(0, int(e.cooldown_ms or 0)) / 1000.0
 
     @staticmethod
     def _gauge_event_data(e: EventModel) -> EventData | None:
@@ -807,6 +817,10 @@ class KeystrokeProcessor:
     ) -> None:
         self._commit_gauge_readings(time.monotonic())
         base_states, runtime_toggle_active = self._state_snapshot()
+        now = time.monotonic()
+        cooling = {
+            name for name, until in self._cooldown_until.items() if until > now
+        }
         local_states, final_events = decide_cycle(
             self.event_data_list,
             local_match_states,
@@ -814,6 +828,7 @@ class KeystrokeProcessor:
             runtime_toggle_active=runtime_toggle_active,
             gauge_values=self.gauge_values,
             gauge_dropping=self.gauge_dropping,
+            cooling=cooling,
         )
 
         with self.state_lock:
@@ -1028,3 +1043,16 @@ class KeystrokeProcessor:
                 else:
                     self.pressed_keys.discard(key)
                     self.pressed_key_codes.pop(key, None)
+            cooldown_s = evt.get("cooldown_s", 0.0)
+            if down and cooldown_s > 0:
+                self._start_cooldown(evt, cooldown_s)
+
+    def _start_cooldown(self, evt: EventData, cooldown_s: float) -> None:
+        """키를 뗀 시점부터 센다. 실행 중복 제거로 함께 묶이는 같은 입력의
+        동작도 같이 쉬게 해, 쿨다운 동안 그 동작이 대신 누르지 않게 한다."""
+        until = time.monotonic() + cooldown_s
+        signature = event_execution_signature(evt)
+        for other in self.event_data_list:
+            if event_execution_signature(other) == signature:
+                self._cooldown_until[other["name"]] = until
+        self._cooldown_until[evt["name"]] = until

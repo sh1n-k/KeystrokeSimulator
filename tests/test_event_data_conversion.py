@@ -121,6 +121,11 @@ class TestInitEventDataFieldMapping(unittest.TestCase):
         self.assertEqual(events[0]["dur"], 150.0)
         self.assertEqual(events[0]["rand"], 30.0)
 
+    def test_cooldown_ms_maps_to_seconds(self):
+        proc = _make_processor_with_key_codes()
+        events = proc._init_event_data([_make_basic_event(cooldown_ms=1500)])
+        self.assertEqual(events[0]["cooldown_s"], 1.5)
+
     def test_key_normalization(self):
         """key_to_enter가 key_codes 기준으로 정규화됨"""
         proc = _make_processor_with_key_codes()

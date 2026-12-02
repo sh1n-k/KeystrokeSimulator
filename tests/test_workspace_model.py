@@ -708,6 +708,18 @@ class TestEventEdits(ModelCase):
         self.assertTrue(model.set_event_timing(event, 80, 40))
         self.assertEqual((event.press_duration_ms, event.randomization_ms), (80, 40))
 
+    def test_cooldown_is_saved_and_blank_clears_it(self):
+        model = self.make([rule("R")])
+        event = model.profile.event_list[0]
+
+        model.set_event_cooldown(event, 1500)
+        self.scheduler.fire()
+        self.assertEqual(self.saved()[0].cooldown_ms, 1500)
+
+        model.set_event_cooldown(event, None)
+        self.scheduler.fire()
+        self.assertEqual(self.saved()[0].cooldown_ms, 0)
+
     def test_region_mode_clamps_to_capture(self):
         model = self.make([captured()])
         event = model.profile.event_list[0]

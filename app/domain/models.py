@@ -77,6 +77,8 @@ class EventModel:
     # 대기 동작: 선택되면 키를 누르지 않는다. 그룹에서 아래 동작이 대신 실행되지
     # 않게 막는 용도이며, 켜져 있으면 key_to_enter는 쓰지 않는다.
     wait_action: bool = False
+    # 동작이 키를 뗀 뒤 같은 동작을 다시 누르지 않는 시간(ms). 0이면 없음.
+    cooldown_ms: int = 0
     # 게이지(match_mode='gauge'): 첫 칸은 latest_position+clicked_position, 채움 색은
     # ref_pixel_value. 마지막 칸 중심의 화면 절대 좌표와 칸 수로 칸 위치를 균등 분할한다.
     gauge_end_position: Position | None = None

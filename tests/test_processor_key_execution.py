@@ -7,6 +7,7 @@ from app.engine import processor as processor_module
 from app.engine import repeated_error_log as repeated_error_log_module
 from app.engine.modification_keys import ModificationKeyHandler
 from app.engine.processor import KeystrokeProcessor
+from tests.helpers import make_processor_stub
 
 
 def _make_processor_stub() -> KeystrokeProcessor:
@@ -22,6 +23,45 @@ def _make_processor_stub() -> KeystrokeProcessor:
     proc.sim = SimpleNamespace(press=MagicMock(), release=MagicMock())
     proc._calculate_press_duration = lambda _evt: 0.05
     return proc
+
+
+class TestActionCooldown(unittest.IsolatedAsyncioTestCase):
+    """키 주입(OS 경계)만 mock하고, 사이클 두 번 사이의 쿨다운을 본다."""
+
+    async def _presses_over_two_cycles(self, cooldown_s: float, *, twins: int = 1) -> int:
+        base = {
+            "name": "R",
+            "mode": "pixel",
+            "key": "A",
+            "exec": True,
+            "group": None,
+            "priority": 0,
+            "conds": {},
+            "runtime_toggle_member": False,
+            "screenless": True,
+            "cooldown_s": cooldown_s,
+        }
+        # 이름만 다른 같은 입력의 동작(복사본)은 실행 중복 제거로 하나만 눌린다.
+        events = [{**base, "name": f"R{i}"} for i in range(twins)]
+        proc = make_processor_stub(events)
+        proc.key_codes = {"A": 65}
+        proc.key_lock = threading.Lock()
+        proc.pressed_keys = set()
+        proc.pressed_key_codes = {}
+        proc.sim = SimpleNamespace(press=MagicMock(), release=MagicMock())
+        proc._calculate_press_duration = lambda _evt: 0.0
+        for _ in range(2):
+            await proc._apply_local_match_states({})
+        return proc.sim.press.call_count
+
+    async def test_cooldown_blocks_repress_until_it_ends(self):
+        self.assertEqual(await self._presses_over_two_cycles(60.0), 1)
+
+    async def test_cooldown_covers_identical_copies(self):
+        self.assertEqual(await self._presses_over_two_cycles(60.0, twins=2), 1)
+
+    async def test_without_cooldown_action_presses_every_cycle(self):
+        self.assertEqual(await self._presses_over_two_cycles(0.0), 2)
 
 
 class TestPressKeyAsync(unittest.IsolatedAsyncioTestCase):
