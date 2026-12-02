@@ -10,12 +10,16 @@ Space·Enter로 눌리지 않는다).
 
 단독 실행:
 
-    uv run -m app.ui.practice_screen [--lang ko] [--log keys.jsonl] [--coords coords.json]
+    uv run -m app.ui.practice_screen [--lang ko] [--log keys.jsonl] [--coords coords.json] [--state state.json]
 
 - 키 로그(--log): 한 줄에 하나씩 `{"type": "key", "key": "A", "t": <monotonic>}`,
   stdin `mark 이름`은 `{"type": "mark", "label": "이름", "t": ...}`.
 - 좌표(--coords): 시작할 때와 창을 옮길 때 패치 중심·게이지 칸 중심의 캡처 좌표
   (앱 프로필 좌표계: macOS 포인트, Windows는 주 모니터 배율을 곱한 물리 픽셀)를 쓴다.
+- 창 위치(--state): 시작할 때 저장된 위치로 옮기고(지금 화면 밖이면 무시) 닫을 때
+  저장한다. 패치·게이지는 재현할 수 있게 저장하지 않고 늘 같은 상태로 시작한다.
+  실행 창 ⚙ 메뉴는 앱의 `app_state.json`과 따로 `practice_state.json`을 넘긴다
+  (앱과 연습 화면이 함께 닫히며 같은 파일을 동시에 고쳐 쓰지 않게).
 - stdin 명령(줄 단위): `patch 1 on|off`, `gauge 0..10`, `gauge hide|show`,
   `mark 이름`, `quit`. 처리하면 stdout에 `ok <명령>`, 틀리면 `error <사유>`를 쓴다.
   stdin이 닫히면 창을 닫는다(띄운 앱이나 스모크가 끝나면 함께 닫히게).
@@ -30,8 +34,9 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import TextIO
+from typing import TextIO, cast
 
+from loguru import logger
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent, QKeySequence, QPainter
 from PySide6.QtWidgets import (
@@ -54,6 +59,7 @@ from app.presenters.practice_screen import (
     log_line,
     parse_command,
 )
+from app.storage.app_state import StateUtils
 from app.storage.json_objects import write_text_atomic
 from app.ui.capture_hud import capture_scale
 from app.utils.i18n import SUPPORTED_LANGUAGES, set_language, txt
@@ -147,12 +153,16 @@ class _StdinBridge(QObject):
 
 class PracticeWindow(QWidget):
     def __init__(
-        self, log_path: Path | None = None, coords_path: Path | None = None
+        self,
+        log_path: Path | None = None,
+        coords_path: Path | None = None,
+        state_path: Path | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(txt("Practice screen", "연습 화면"))
         self.state = PracticeState()
         self.coords_path = coords_path
+        self.state_path = state_path
         self._log = log_path.open("w", encoding="utf-8") if log_path else None
         self._export_timer = QTimer(self, singleShot=True, interval=200)
         self._export_timer.timeout.connect(self.export_coords)
@@ -196,13 +206,19 @@ class PracticeWindow(QWidget):
             self,
         )
         self.key_list = QListWidget(self)
+        self.btn_clear_keys = QPushButton(txt("Clear received keys", "받은 키 지우기"), self)
+        self.btn_clear_keys.clicked.connect(self.key_list.clear)
+        keys_header = QHBoxLayout()
+        keys_header.addWidget(QLabel(txt("Received keys (seconds):", "받은 키 (초):"), self))
+        keys_header.addStretch(1)
+        keys_header.addWidget(self.btn_clear_keys)
 
         layout = QVBoxLayout(self)
         layout.addLayout(patch_row)
         layout.addLayout(gauge_row)
         layout.addWidget(self.status)
         layout.addWidget(self.help)
-        layout.addWidget(QLabel(txt("Received keys (seconds):", "받은 키 (초):"), self))
+        layout.addLayout(keys_header)
         layout.addWidget(self.key_list)
 
         # 키는 모두 창이 받는다. 자식이 포커스를 가지면 Space·Enter가 버튼을 누른다.
@@ -211,11 +227,13 @@ class PracticeWindow(QWidget):
             self.btn_minus,
             self.btn_plus,
             self.btn_hide,
+            self.btn_clear_keys,
         ):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.key_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._render()
+        self._restore_position()
 
     # -- 상태 ---------------------------------------------------------------
 
@@ -289,6 +307,39 @@ class PracticeWindow(QWidget):
             self._log.write(log_line(entry) + "\n")
             self._log.flush()
 
+    # -- 창 위치 ------------------------------------------------------------
+
+    def _restore_position(self) -> None:
+        if self.state_path is None:
+            return
+        state = self._read_state()
+        pos = StateUtils.parse_slash_int_pair(state.get("pos"))
+        # 저장된 위치가 지금 화면 밖이면(모니터 분리 등) 기본 위치에 둔다.
+        if pos is not None and any(
+            screen.availableGeometry().contains(QPoint(pos[0] + 40, pos[1] + 10))
+            for screen in QGuiApplication.screens()
+        ):
+            self.move(pos[0], pos[1])
+
+    def _read_state(self) -> dict[str, object]:
+        assert self.state_path is not None
+        try:
+            data: object = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): v for k, v in cast(dict[object, object], data).items()}
+
+    def save_position(self) -> None:
+        if self.state_path is None:
+            return
+        pos = self.pos()
+        try:
+            write_text_atomic(self.state_path, json.dumps({"pos": f"{pos.x()}/{pos.y()}"}))
+        except OSError as exc:
+            logger.warning(f"Practice screen position save failed: {exc}")
+
     # -- 좌표 ---------------------------------------------------------------
 
     def coords_payload(self) -> dict[str, object]:
@@ -323,6 +374,7 @@ class PracticeWindow(QWidget):
 
     def closeEvent(self, event: object) -> None:
         self._export_timer.stop()
+        self.save_position()
         if self._log is not None:
             self._log.close()
 
@@ -337,6 +389,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--lang", choices=SUPPORTED_LANGUAGES, help="UI 언어")
     parser.add_argument("--log", type=Path, help="키 로그 JSONL 경로")
     parser.add_argument("--coords", type=Path, help="좌표 JSON 경로")
+    parser.add_argument("--state", type=Path, help="창 위치를 저장할 JSON 경로")
     return parser.parse_args(argv)
 
 
@@ -344,7 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     set_language(args.lang)
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    window = PracticeWindow(args.log, args.coords)
+    window = PracticeWindow(args.log, args.coords, args.state)
     bridge = _StdinBridge()
 
     def on_line(line: str) -> None:

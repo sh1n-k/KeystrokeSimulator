@@ -16,7 +16,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/__main__.py` | GUI 진입점(`app.ui.application.main`) |
 | `app/ui/application.py` | `QApplication` 생성, 앱 아이콘(`app/ui/assets/app_icon.svg`) 적용, 로그·예외 훅, 스타일 적용, SIGINT/SIGTERM 종료 |
 | `app/ui/main_window.py` | 실행 창(대상 앱·실행·수정키 콤보, 상태 배지, 시작 버튼, ⚙ 메뉴). ⚙ "연습 화면…"은 연습 화면을 별도 프로세스(`python -m app.ui.practice_screen`)로 띄우고, 대상 목록에 나타나면 PID로 골라 실행 대상으로 둔다 |
-| `app/ui/practice_screen.py` | 연습 화면 `PracticeWindow`: 색 패치 3개·10칸 게이지(버튼·stdin 명령으로만 변경), 받은 키 목록·선택적 JSONL 로그·캡처 좌표 내보내기. 앱과 같은 프로세스에 띄우지 않는다(실행 대상 PID가 앱 자신이 되면 전역 단축키 listener가 주입 키를 받는다). stdin이 닫히면 닫힌다 |
+| `app/ui/practice_screen.py` | 연습 화면 `PracticeWindow`: 색 패치 3개·10칸 게이지(버튼·stdin 명령으로만 변경), 받은 키 목록(지우기 버튼은 목록만 비우고 로그는 남긴다)·선택적 JSONL 로그·캡처 좌표 내보내기. `--state`를 주면 창 위치만 저장·복원한다(실행 창은 `app_state.json`과 따로 `practice_state.json`을 넘긴다. 앱과 함께 닫히며 같은 파일을 동시에 고쳐 쓰지 않게). 패치·게이지는 재현성을 위해 저장하지 않는다. 앱과 같은 프로세스에 띄우지 않는다(실행 대상 PID가 앱 자신이 되면 전역 단축키 listener가 주입 키를 받는다). stdin이 닫히면 닫힌다 |
 | `app/presenters/practice_screen.py` | 연습 화면 상태(`PracticeState`)·stdin 명령(`parse_command`·`apply_command`)·키 로그 줄(`LogEntry`·`log_line`). E2E 스모크도 같은 형식을 쓴다 |
 | `app/presenters/run_controller.py` | `RunController`: 설정·실행 대상 표시, 실행 구성, runtime toggle 세션, 시작/중지, 대상 재시작 추적, 게이지 값 전달, 상태 저장. `RunReadinessMixin`(공통 상태 `RunState` 상속)을 상속하고, 전역 입력 처리는 합성 객체 `input`(`RunInputController`)에 맡긴다 |
 | `app/presenters/run_state.py` | `RunState`: `RunController`와 `RunReadinessMixin`이 함께 쓰는 실행 상태 속성 초기화(`__init__`). 입력 쪽 상태는 `RunInputController`가 갖는다 |

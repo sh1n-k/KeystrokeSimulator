@@ -96,7 +96,7 @@ class PracticeWindowTest(unittest.TestCase):
     def test_keys_are_logged_but_buttons_do_not_take_focus(self):
         w = self.window
         buttons = w.findChildren(QPushButton)
-        self.assertEqual(len(buttons), 6)
+        self.assertEqual(len(buttons), 7)
         self.assertTrue(all(b.focusPolicy() == Qt.FocusPolicy.NoFocus for b in buttons))
         QTest.mouseClick(w.patch_buttons[0], Qt.MouseButton.LeftButton)
         QTest.mouseClick(w.btn_minus, Qt.MouseButton.LeftButton)
@@ -111,6 +111,38 @@ class PracticeWindowTest(unittest.TestCase):
         self.assertEqual(w.state.patches[0], True)  # Space가 버튼을 누르지 않았다
         times = [e.t for e in self.entries()]
         self.assertEqual(times, sorted(times))
+
+    def test_clear_button_empties_received_keys_only(self):
+        w = self.window
+        for key in (Qt.Key.Key_A, Qt.Key.Key_B):
+            QTest.keyClick(w, key)
+        QTest.mouseClick(w.btn_clear_keys, Qt.MouseButton.LeftButton)
+        self.assertEqual(w.key_list.count(), 0)
+        self.assertEqual([e.name for e in self.entries()], ["A", "B"])  # 로그는 남는다
+        QTest.keyClick(w, Qt.Key.Key_C)
+        self.assertEqual(w.key_list.count(), 1)
+
+    def test_window_position_is_saved_on_close_and_restored(self):
+        state = self.log.with_name("state.json")
+        first = PracticeWindow(state_path=state)
+        self.addCleanup(first.close)
+        first.move(120, 90)
+        first.handle_line("patch 1 on")
+        first.close()
+        self.assertEqual(json.loads(state.read_text(encoding="utf-8")), {"pos": "120/90"})
+
+        second = PracticeWindow(state_path=state)
+        self.addCleanup(second.close)
+        self.assertEqual((second.pos().x(), second.pos().y()), (120, 90))
+        self.assertEqual(second.state, PracticeState())  # 패치·게이지는 저장하지 않는다
+
+    def test_saved_position_off_screen_or_broken_is_ignored(self):
+        state = self.log.with_name("state.json")
+        for content in ('{"pos": "-50000/-50000"}', "not json"):
+            state.write_text(content, encoding="utf-8")
+            window = PracticeWindow(state_path=state)
+            self.addCleanup(window.close)
+            self.assertNotEqual((window.pos().x(), window.pos().y()), (-50000, -50000))
 
     def test_runs_without_log_file(self):
         window = PracticeWindow()

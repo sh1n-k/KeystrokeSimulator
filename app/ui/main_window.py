@@ -75,6 +75,7 @@ VoidCallback = Callable[[], None]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # 연습 화면 창이 대상 목록에 나타날 때까지 다시 보는 간격과 횟수(약 10초).
+PRACTICE_STATE_FILE = "practice_state.json"  # 연습 화면 창 위치(app_state.json과 따로)
 PRACTICE_SELECT_INTERVAL_MS = 250
 PRACTICE_SELECT_TRIES = 40
 
@@ -816,6 +817,8 @@ class RunWindow(QMainWindow):
                     "app.ui.practice_screen",
                     "--lang",
                     self.run.settings.language,
+                    "--state",
+                    PRACTICE_STATE_FILE,
                 ],
                 cwd=PROJECT_ROOT,
                 stdin=subprocess.PIPE,
