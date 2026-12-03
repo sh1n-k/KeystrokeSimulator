@@ -699,6 +699,44 @@ class TestEditing(WorkspaceWindowCase):
         self.assertEqual([a.use_event, b.use_event], [False, False])
         self.assertEqual(self.ws.tree.selected_events(), [a, b])
 
+    def test_bulk_action_fields_need_actions_only(self) -> None:
+        detail = self.ws.detail
+        self.ws.tree.select([self.event("S"), self.event("loose")])
+        self.assertFalse(detail.bulk_action_box.isEnabled())
+        self.assertFalse(detail.lbl_bulk_action_hint.isHidden())
+
+        a, b = self.event("01 a"), self.event("02 b")
+        self.ws.tree.select([a, b])
+        self.assertTrue(detail.bulk_action_box.isEnabled())
+        self.assertTrue(detail.lbl_bulk_action_hint.isHidden())
+
+        detail.entry_bulk_duration.setText("80")
+        detail.btn_bulk_timing.click()
+        detail.entry_bulk_cooldown.setText("1.5")
+        detail.btn_bulk_cooldown.click()
+
+        self.assertEqual([a.press_duration_ms, b.press_duration_ms], [80, 80])
+        self.assertEqual([a.cooldown_ms, b.cooldown_ms], [1500, 1500])
+        self.assertEqual(detail.entry_bulk_duration.text(), "80")
+        self.assertEqual(self.ws.tree.selected_events(), [a, b])
+
+    def test_bulk_mixed_blank_field_keeps_each_value(self) -> None:
+        detail = self.ws.detail
+        a, b = self.event("01 a"), self.event("02 b")
+        a.press_duration_ms, b.press_duration_ms = 80, 100
+        a.cooldown_ms, b.cooldown_ms = 1000, 2000
+        self.ws.tree.select([a, b])
+        self.assertEqual(detail.entry_bulk_duration.text(), "")
+        self.assertEqual(detail.entry_bulk_duration.placeholderText(), "mixed")
+
+        detail.entry_bulk_random.setText("40")
+        detail.btn_bulk_timing.click()
+        detail.btn_bulk_cooldown.click()
+
+        self.assertEqual([a.press_duration_ms, b.press_duration_ms], [80, 100])
+        self.assertEqual([a.randomization_ms, b.randomization_ms], [40, 40])
+        self.assertEqual([a.cooldown_ms, b.cooldown_ms], [1000, 2000])
+
     def bulk_table_text(self) -> list[list[str]]:
         table = self.ws.detail.bulk_cond_table
         if not table.isVisibleTo(self.ws.detail):

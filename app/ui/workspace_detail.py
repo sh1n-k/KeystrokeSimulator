@@ -390,6 +390,7 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
             self.combo_bulk_group.clear()
             self.combo_bulk_group.addItems(self.model.group_names())
             self.combo_bulk_group.setEditText(current)
+            self._refresh_bulk_actions()
             self._refresh_bulk_conditions()
         else:
             self.lbl_title.setText(txt("Details", "상세"))

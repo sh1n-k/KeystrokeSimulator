@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Literal
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import QRegularExpression, Qt
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QIntValidator,
+    QRegularExpressionValidator,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSizePolicy,
     QTableWidget,
@@ -28,12 +36,23 @@ from app.domain.display_text import (
     bulk_column_legend,
 )
 from app.domain.models import EventModel
-from app.presenters.workspace_events import BulkAction
+from app.domain.validation import (
+    COOLDOWN_SECONDS_PATTERN,
+    cooldown_ms_from_seconds_text,
+)
+from app.presenters.workspace_events import (
+    KEEP,
+    BulkAction,
+    actions_only,
+    bulk_action_texts,
+)
 from app.ui import tokens
 from app.ui import style
 from app.ui.workspace_detail_base import (
     DetailPanelBase,
+    error_label,
     section_label,
+    set_message,
 )
 from app.utils.i18n import txt
 
@@ -43,7 +62,7 @@ BULK_VALUE_COLUMN = 40
 
 
 class BulkSectionMixin(DetailPanelBase):
-    """다중 선택 일괄 동작(사용·단축키 묶음·그룹·조건 추가/변경/제거)과 조건 표."""
+    """다중 선택 일괄 동작(사용·단축키 묶음·동작 전용 항목·조건 추가/변경/제거)과 조건 표."""
 
     # ── layout ─────────────────────────────────────────────────────────
 
@@ -51,7 +70,7 @@ class BulkSectionMixin(DetailPanelBase):
         box = QVBoxLayout(parent)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(tokens.SPACE_1)
-        # 구획: 사용·단축키 → 그룹 → 조건, 삭제는 맨 아래에 떼어 둔다.
+        # 구획: 사용·단축키 → 동작(그룹·타이밍·쿨다운) → 조건, 삭제는 맨 아래에 떼어 둔다.
         # bulk_buttons 순서(사용 켜기·끄기, 묶음 넣기·빼기, 삭제)는 유지한다.
         self.bulk_buttons: list[QPushButton] = []
 
@@ -81,8 +100,24 @@ class BulkSectionMixin(DetailPanelBase):
             row.addStretch(1)
             box.addLayout(row)
 
-        box.addWidget(section_label(txt("Group", "그룹")))
+        # 상태에는 없는 항목이라 선택이 모두 동작일 때만 켠다.
+        box.addWidget(section_label(txt("Action", "동작")))
+        self.lbl_bulk_action_hint = QLabel(
+            txt(
+                "Available when only actions are selected.",
+                "동작만 선택하면 쓸 수 있습니다.",
+            )
+        )
+        self.lbl_bulk_action_hint.setWordWrap(True)
+        style.caption(self.lbl_bulk_action_hint)
+        box.addWidget(self.lbl_bulk_action_hint)
+        self.bulk_action_box = QWidget()
+        action_box = QVBoxLayout(self.bulk_action_box)
+        action_box.setContentsMargins(0, 0, 0, 0)
+        action_box.setSpacing(tokens.SPACE_1)
+        box.addWidget(self.bulk_action_box)
         group_row = QHBoxLayout()
+        group_row.addWidget(QLabel(txt("Group", "그룹")))
         self.combo_bulk_group = QComboBox()
         self.combo_bulk_group.setEditable(True)
         self.combo_bulk_group.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -97,7 +132,61 @@ class BulkSectionMixin(DetailPanelBase):
         )
         group_row.addWidget(self.btn_bulk_group)
         group_row.addStretch(1)
-        box.addLayout(group_row)
+        action_box.addLayout(group_row)
+
+        timing_form = QFormLayout()
+        validator = QIntValidator(0, 999_999, parent)
+        self.entry_bulk_duration = QLineEdit()
+        self.entry_bulk_random = QLineEdit()
+        for entry, label in (
+            (
+                self.entry_bulk_duration,
+                txt("Press time (ms, min 50)", "누름 시간 (ms, 최소 50)"),
+            ),
+            (self.entry_bulk_random, txt("Random (ms, min 30)", "랜덤 (ms, 최소 30)")),
+        ):
+            entry.setValidator(validator)
+            entry.setMaximumWidth(80)
+            timing_form.addRow(label, entry)
+        self.entry_bulk_cooldown = QLineEdit()
+        self.entry_bulk_cooldown.setValidator(
+            QRegularExpressionValidator(
+                QRegularExpression(COOLDOWN_SECONDS_PATTERN), parent
+            )
+        )
+        self.entry_bulk_cooldown.setMaximumWidth(80)
+        cooldown_label = txt("Cooldown (s, 0.01 steps)", "쿨다운 (초, 소수점 2자리)")
+        action_box.addLayout(timing_form)
+        timing_row = QHBoxLayout()
+        self.btn_bulk_timing = QPushButton(txt("Apply timing", "타이밍 적용"))
+        self.btn_bulk_timing.setAutoDefault(False)
+        self.btn_bulk_timing.clicked.connect(self._bulk_set_timing)
+        timing_row.addWidget(self.btn_bulk_timing)
+        timing_row.addStretch(1)
+        action_box.addLayout(timing_row)
+        self.lbl_bulk_timing_error = error_label()
+        action_box.addWidget(self.lbl_bulk_timing_error)
+        cooldown_form = QFormLayout()
+        cooldown_form.addRow(cooldown_label, self.entry_bulk_cooldown)
+        action_box.addLayout(cooldown_form)
+        cooldown_row = QHBoxLayout()
+        self.btn_bulk_cooldown = QPushButton(txt("Apply cooldown", "쿨다운 적용"))
+        self.btn_bulk_cooldown.setAutoDefault(False)
+        self.btn_bulk_cooldown.clicked.connect(self._bulk_set_cooldown)
+        cooldown_row.addWidget(self.btn_bulk_cooldown)
+        cooldown_row.addStretch(1)
+        action_box.addLayout(cooldown_row)
+        hint = QLabel(
+            txt(
+                "Blank timing uses the global timing; blank cooldown means none. "
+                "A blank \"mixed\" field keeps each action's value.",
+                "타이밍을 비우면 전역 타이밍, 쿨다운을 비우면 없음입니다. "
+                "\"여러 값\"을 비워 두면 동작마다 그대로 둡니다.",
+            )
+        )
+        hint.setWordWrap(True)
+        style.caption(hint)
+        action_box.addWidget(hint)
 
         box.addWidget(section_label(txt("Conditions", "조건")))
         self._bulk_cond_matrix = True
@@ -167,6 +256,53 @@ class BulkSectionMixin(DetailPanelBase):
 
     def _bulk(self, action: BulkAction, value: object) -> None:
         self.model.bulk(action, value, self.selection_getter())
+
+    def _refresh_bulk_actions(self) -> None:
+        selection = self.selection_getter()
+        enabled = actions_only(selection)
+        self.bulk_action_box.setEnabled(enabled)
+        self.lbl_bulk_action_hint.setVisible(not enabled)
+        set_message(self.lbl_bulk_timing_error, "")
+        texts = bulk_action_texts(selection)
+        for entry, text in zip(
+            (self.entry_bulk_duration, self.entry_bulk_random, self.entry_bulk_cooldown),
+            texts,
+            strict=True,
+        ):
+            entry.setText(text or "")
+            entry.setPlaceholderText("" if text is not None else txt("mixed", "여러 값"))
+
+    @staticmethod
+    def _bulk_entry_ms(entry: QLineEdit) -> int | None | Literal["keep"]:
+        """빈 칸은 전역 타이밍, "여러 값"을 비워 둔 칸은 이벤트마다 그대로 둔다."""
+        text = entry.text().strip()
+        if text:
+            return int(text)
+        return KEEP if entry.placeholderText() else None
+
+    def _bulk_set_timing(self) -> None:
+        ok = self.model.bulk_set_timing(
+            self._bulk_entry_ms(self.entry_bulk_duration),
+            self._bulk_entry_ms(self.entry_bulk_random),
+            self.selection_getter(),
+        )
+        set_message(
+            self.lbl_bulk_timing_error,
+            ""
+            if ok
+            else txt(
+                "Press time must be at least 50 ms and random at least 30 ms.",
+                "누름 시간은 50ms, 랜덤은 30ms 이상이어야 합니다.",
+            ),
+        )
+
+    def _bulk_set_cooldown(self) -> None:
+        entry = self.entry_bulk_cooldown
+        if not entry.text().strip() and entry.placeholderText():
+            return  # "여러 값"을 비워 둔 채 적용: 이벤트마다 그대로 둔다.
+        cooldown_ms = cooldown_ms_from_seconds_text(entry.text())
+        if cooldown_ms is not None:
+            self.model.bulk_set_cooldown(cooldown_ms, self.selection_getter())
 
     def _bulk_delete(self) -> None:
         self.model.delete_events(self.selection_getter())

@@ -25,8 +25,11 @@ from app.domain.profile_events import (
     write_section_order,
 )
 from app.domain.validation import (
+    MAX_COOLDOWN_MS,
     condition_cycle_if_added,
+    cooldown_seconds_text,
     event_name_taken,
+    timing_is_valid,
 )
 from app.presenters.quick_capture import quick_event
 from app.presenters.workspace_state import (
@@ -41,6 +44,31 @@ from app.storage.profile_storage import (
 from app.utils.i18n import txt
 
 BulkAction = Literal["use", "toggle", "group"]
+# 일괄 타이밍에서 이벤트마다 다른 값을 그대로 두는 칸("여러 값"을 비워 둔 칸).
+KEEP: Literal["keep"] = "keep"
+
+
+def actions_only(events: Sequence[EventModel]) -> bool:
+    """동작 전용 일괄 항목(그룹·타이밍·쿨다운)은 선택이 모두 동작일 때만 쓴다."""
+    return bool(events) and all(e.execute_action for e in events)
+
+
+def bulk_action_texts(
+    events: Sequence[EventModel],
+) -> tuple[str | None, str | None, str | None]:
+    """일괄 누름 시간·랜덤·쿨다운 칸 표시. 선택한 이벤트끼리 값이 다르면 None."""
+
+    def shared(texts: list[str]) -> str | None:
+        return texts[0] if texts and len(set(texts)) == 1 else None
+
+    def ms_text(value: float | None) -> str:
+        return "" if value is None else str(int(value))
+
+    return (
+        shared([ms_text(e.press_duration_ms) for e in events]),
+        shared([ms_text(e.randomization_ms) for e in events]),
+        shared([cooldown_seconds_text(int(e.cooldown_ms or 0)) for e in events]),
+    )
 
 
 class WorkspaceEvents(WorkspaceState):
@@ -171,6 +199,67 @@ class WorkspaceEvents(WorkspaceState):
                 )
         self.view.on_events_changed(None)
         self._changed()
+
+    def bulk_set_timing(
+        self,
+        duration_ms: int | None | Literal["keep"],
+        randomization_ms: int | None | Literal["keep"],
+        events: Sequence[EventModel],
+    ) -> bool:
+        """동작의 누름 시간·랜덤을 한 번에 바꾼다. `KEEP`인 칸은 이벤트마다 그대로
+        둔다. 바뀐 뒤 규칙에 맞지 않는 이벤트가 하나라도 있으면 바꾸지 않고 False."""
+        planned: list[tuple[EventModel, float | None, float | None]] = []
+        for event in events:
+            if not (self._owns(event) and event.execute_action):
+                continue
+            dur = event.press_duration_ms if duration_ms == KEEP else duration_ms
+            rand = event.randomization_ms if randomization_ms == KEEP else randomization_ms
+            if not timing_is_valid(
+                None if dur is None else int(dur), None if rand is None else int(rand)
+            ):
+                return False
+            if (dur, rand) != (event.press_duration_ms, event.randomization_ms):
+                planned.append((event, dur, rand))
+        changed = [event for event, _, _ in planned]
+        if planned:
+            self.push_undo(txt("bulk timing", "일괄 타이밍"))
+            for event, dur, rand in planned:
+                event.press_duration_ms = dur
+                event.randomization_ms = rand
+            self.view.on_events_changed(None)
+            self._changed()
+        self.view.on_status(
+            txt(
+                "Timing changed on {n} action(s)",
+                "동작 {n}개의 타이밍을 바꿨습니다",
+                n=len(changed),
+            )
+        )
+        return True
+
+    def bulk_set_cooldown(
+        self, cooldown_ms: int | None, events: Sequence[EventModel]
+    ) -> None:
+        """동작의 쿨다운을 한 번에 바꾼다. 비우면 없음(0), 범위 밖은 줄인다."""
+        value = max(0, min(MAX_COOLDOWN_MS, int(cooldown_ms or 0)))
+        changed = [
+            e
+            for e in events
+            if self._owns(e) and e.execute_action and int(e.cooldown_ms or 0) != value
+        ]
+        if changed:
+            self.push_undo(txt("bulk cooldown", "일괄 쿨다운"))
+            for event in changed:
+                event.cooldown_ms = value
+            self.view.on_events_changed(None)
+            self._changed()
+        self.view.on_status(
+            txt(
+                "Cooldown changed on {n} action(s)",
+                "동작 {n}개의 쿨다운을 바꿨습니다",
+                n=len(changed),
+            )
+        )
 
     def bulk_condition_candidates(self, events: Sequence[EventModel]) -> list[str]:
         """일괄 조건 후보 이름. 목록 표시 순서(상태 먼저) 뒤에, 선택한 이벤트가

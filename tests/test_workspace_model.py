@@ -9,6 +9,7 @@ from PIL import Image
 
 from app.domain.capture_geometry import CaptureResult
 from app.domain.models import EventModel, GaugeCondition, ProfileModel
+from app.presenters.workspace_events import KEEP, actions_only, bulk_action_texts
 from app.presenters.workspace_model import WorkspaceModel
 from app.presenters.workspace_state import (
     AUTOSAVE_DELAY_MS,
@@ -231,6 +232,59 @@ class TestUndoTargets(ModelCase):
         model.undo()
         self.assertIsNone(model.profile.event_list[0].group_id)
         self.assertEqual(model.undo_label, "bulk change")
+
+    def test_bulk_timing_and_cooldown_touch_only_actions_with_one_undo(self):
+        model = self.make([rule("A"), signal("B"), rule("C", cooldown_ms=500)])
+        a, b, c = model.profile.event_list
+
+        self.assertFalse(model.bulk_set_timing(40, None, [a, c]))
+        self.assertTrue(model.bulk_set_timing(80, 40, [a, b, c]))
+        self.assertEqual([e.press_duration_ms for e in (a, b, c)], [80, None, 80])
+        self.assertEqual(model.undo_label, "bulk timing")
+
+        model.bulk_set_cooldown(2_000_000, [a, b, c])
+        self.assertEqual([e.cooldown_ms for e in (a, b, c)], [999_990, 0, 999_990])
+        model.undo()
+        self.assertEqual(
+            [e.cooldown_ms for e in model.profile.event_list], [0, 0, 500]
+        )
+        model.undo()
+        self.assertEqual(
+            [e.press_duration_ms for e in model.profile.event_list], [None, None, None]
+        )
+
+    def test_bulk_timing_keep_leaves_each_value(self):
+        model = self.make(
+            [
+                rule("A", press_duration_ms=80, randomization_ms=40),
+                rule("C", press_duration_ms=100, randomization_ms=40),
+            ]
+        )
+        a, c = model.profile.event_list
+
+        self.assertTrue(model.bulk_set_timing(KEEP, 50, [a, c]))
+        self.assertEqual([(e.press_duration_ms, e.randomization_ms) for e in (a, c)], [(80, 50), (100, 50)])
+        # 그대로 둔 값과 합쳐 규칙에 어긋나면 아무것도 바꾸지 않는다.
+        self.assertFalse(model.bulk_set_timing(KEEP, 10, [a, c]))
+        self.assertEqual([e.randomization_ms for e in (a, c)], [50, 50])
+
+    def test_bulk_timing_without_change_leaves_no_undo(self):
+        model = self.make([rule("A"), rule("C")])
+        a, c = model.profile.event_list
+
+        self.assertTrue(model.bulk_set_timing(None, None, [a, c]))
+        model.bulk_set_cooldown(0, [a, c])
+
+        self.assertIsNone(model.undo_label)
+
+    def test_bulk_action_texts_and_actions_only(self):
+        a = rule("A", press_duration_ms=80, cooldown_ms=1500)
+        c = rule("C", press_duration_ms=80, randomization_ms=40, cooldown_ms=1500)
+
+        self.assertEqual(bulk_action_texts([a, c]), ("80", None, "1.5"))
+        self.assertTrue(actions_only([a, c]))
+        self.assertFalse(actions_only([a, signal("S")]))
+        self.assertFalse(actions_only([]))
 
     def test_bulk_set_condition_adds_changes_and_is_one_undo(self):
         model = self.make(
