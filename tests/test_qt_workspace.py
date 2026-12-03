@@ -1048,11 +1048,56 @@ class TestRunSetsAndOptions(WorkspaceWindowCase):
         self.assertTrue(saved.runtime_toggle_enabled)
         self.assertTrue(next(e for e in saved.event_list if e.event_name == "01 a").runtime_toggle_member)
 
-    def test_graph_tab_renders_png(self) -> None:
-        self.ws.tabs.setCurrentWidget(self.ws.graph)
+    def test_state_lists_users_and_link_selects_them(self) -> None:
+        self.ws.tree.select([self.event("S")])
+        detail = self.ws.detail
 
-        pixmap = self.ws.graph.label.pixmap()
-        self.assertFalse(pixmap.isNull())
+        self.assertFalse(detail.usage_box.isHidden())
+        # 목록 순서(그룹 안 (우선순위, 이름))대로 보인다.
+        self.assertLess(detail.lbl_usages.text().index("01 a"), detail.lbl_usages.text().index("02 b"))
+
+        # 고른 상태는 검색에 맞고 쓰는 동작은 가려져 있어도 링크로 연다.
+        self.ws.entry_search.setText("S")
+        self.assertEqual(self.ws.tree.selected_events(), [self.event("S")])
+        self.assertFalse(self.ws.tree.index_of(self.event("02 b")).isValid())
+        detail.lbl_usages.linkActivated.emit("1")
+
+        self.assertEqual(self.ws.entry_search.text(), "")
+        self.assertEqual(self.ws.tree.selected_events(), [self.event("02 b")])
+
+    def test_gauge_always_shows_users_with_range(self) -> None:
+        hp = self.ws.model.add_gauge(
+            "HP",
+            CaptureResult(
+                position=(100, 50),
+                capture_size=(5, 5),
+                image=Image.new("RGB", (5, 5), (200, 0, 0)),
+                pixel=(0, 0),
+                color=(200, 0, 0),
+            ),
+        )
+        self.ws.tree.select([hp])
+        detail = self.ws.detail
+        self.assertFalse(detail.usage_box.isHidden())
+        self.assertFalse(detail.lbl_no_usage.isHidden())
+
+        self.ws.model.add_gauge_condition(self.event("loose"), "HP")
+        self.ws.tree.select([self.event("loose")])
+        self.ws.tree.select([hp])
+
+        self.assertTrue(detail.lbl_no_usage.isHidden())
+        self.assertIn("loose (≤3)", detail.lbl_usages.text())
+
+    def test_unused_state_says_none_and_unused_action_hides_section(self) -> None:
+        self.ws.tree.select([self.event("02 b")])
+        self.assertTrue(self.ws.detail.usage_box.isHidden())
+
+        self.ws.model.remove_condition(self.event("02 b"), "S")
+        self.ws.model.remove_condition(self.event("01 a"), "S")
+        self.ws.tree.select([self.event("S")])
+        self.assertFalse(self.ws.detail.usage_box.isHidden())
+        self.assertTrue(self.ws.detail.lbl_usages.isHidden())
+        self.assertFalse(self.ws.detail.lbl_no_usage.isHidden())
 
 
 if __name__ == "__main__":

@@ -1,13 +1,11 @@
-"""작업 공간의 사이드바, 프로필 헤더, 실행 옵션(단축키 묶음), 실행 세트 편집, 그래프."""
+"""작업 공간의 사이드바, 프로필 헤더, 실행 옵션(단축키 묶음), 실행 세트 편집."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from pathlib import Path
 
-from loguru import logger
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
-from PySide6.QtGui import QKeyEvent, QKeySequence, QPixmap, QWheelEvent
+from PySide6.QtGui import QKeyEvent, QKeySequence, QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -33,7 +31,6 @@ from app.domain.runtime_toggle import (
 )
 from app.presenters.workspace_sidebar import ItemKind, sidebar_actions
 from app.ui import tokens
-from app.ui.event_graph import ensure_profile_graph_image
 from app.ui import style
 from app.utils.i18n import txt
 
@@ -553,36 +550,3 @@ class RunSetEditor(QWidget):
         new = self.entry_name.text().strip()
         if new and new != self.name:
             self.on_rename(new)
-
-
-# ── graph ──────────────────────────────────────────────────────────────
-
-
-class GraphView(QScrollArea):
-    """목록 자리의 그래프 탭. 기존 PNG 렌더링을 그대로 쓴다."""
-
-    def __init__(self, cache_dir: Path, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.cache_dir = cache_dir
-        self.label = QLabel()
-        self.label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.setWidget(self.label)
-        self.setWidgetResizable(False)
-
-    def show_profile(self, profile: ProfileModel, name: str) -> None:
-        try:
-            path = ensure_profile_graph_image(
-                profile, name or "profile", self.cache_dir
-            )
-            pixmap = QPixmap(str(path))
-            if pixmap.isNull():
-                raise ValueError(f"cannot read {path}")
-        except Exception as exc:
-            logger.error(f"Graph render failed: {exc}")
-            self.label.setPixmap(QPixmap())
-            self.label.setText(txt("Graph failed: {e}", "그래프 오류: {e}", e=exc))
-            self.label.adjustSize()
-            return
-        self.label.setText("")
-        self.label.setPixmap(pixmap)
-        self.label.resize(pixmap.size())

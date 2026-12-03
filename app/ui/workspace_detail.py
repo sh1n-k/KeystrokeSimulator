@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -68,10 +69,14 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         *,
         running_getter: Callable[[], bool],
         selection_getter: Callable[[], list[EventModel]],
+        open_event: Callable[[EventModel], None],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.model = model
+        # 사용처 링크를 누르면 그 이벤트를 목록에서 고른다.
+        self.open_event = open_event
+        self._usage_targets: list[EventModel] = []
         self.running_getter = running_getter
         self.selection_getter = selection_getter
         # `event`는 QWidget.event와 겹치므로 쓰지 않는다.
@@ -245,6 +250,28 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         self.gauge_cond_box = QWidget()
         self._build_gauge_conditions(self.gauge_cond_box)
         box.addWidget(self.gauge_cond_box)
+
+        # --- used by: 이 이벤트를 조건으로 쓰는 이벤트 ---
+        self.usage_box = QWidget()
+        usage_layout = QVBoxLayout(self.usage_box)
+        usage_layout.setContentsMargins(0, 0, 0, 0)
+        usage_layout.setSpacing(tokens.SPACE_1)
+        usage_layout.addWidget(section_label(txt("Used by", "사용처")))
+        self.lbl_usages = QLabel()
+        self.lbl_usages.setWordWrap(True)
+        self.lbl_usages.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_usages.linkActivated.connect(self._on_usage_link)
+        usage_layout.addWidget(self.lbl_usages)
+        self.lbl_no_usage = QLabel(
+            txt(
+                "None — no event uses this as a condition.",
+                "없음 — 이 이벤트를 조건으로 쓰는 이벤트가 없습니다.",
+            )
+        )
+        self.lbl_no_usage.setWordWrap(True)
+        style.caption(self.lbl_no_usage)
+        usage_layout.addWidget(self.lbl_no_usage)
+        box.addWidget(self.usage_box)
 
         # --- screen (게이지는 첫 칸) ---
         self.lbl_screen_section = section_label(txt("Screen", "화면"))
@@ -426,6 +453,7 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
             )
             self._refresh_conditions()
             self._refresh_gauge_conditions()
+            self._refresh_usages()
             self._refresh_gauge()
             self._refresh_screen()
             self._refresh_advanced()
@@ -513,6 +541,27 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         table.setFixedHeight(height)
         table.setVisible(bool(rows))
         self.lbl_no_cond.setVisible(event is not None and not rows)
+
+    def _refresh_usages(self) -> None:
+        """상태·게이지는 늘 보이고(없으면 '없음'), 동작은 다른 이벤트가 쓸 때만 보인다."""
+        event = self.current
+        rows = self.model.usage_rows(event) if event is not None else []
+        self._usage_targets = [user for user, _text in rows]
+        self.lbl_usages.setText(
+            " · ".join(
+                f'<a href="{index}">{html.escape(text)}</a>'
+                for index, (_user, text) in enumerate(rows)
+            )
+        )
+        self.lbl_usages.setVisible(bool(rows))
+        self.lbl_no_usage.setVisible(not rows)
+        show = event is not None and (bool(rows) or not event.execute_action)
+        self.usage_box.setVisible(show)
+
+    def _on_usage_link(self, href: str) -> None:
+        index = int(href)
+        if index < len(self._usage_targets):
+            self.open_event(self._usage_targets[index])
 
     def _on_condition_header_clicked(self, section: int) -> None:
         if section not in (0, 1):

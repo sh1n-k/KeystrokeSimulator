@@ -133,6 +133,18 @@ def bulk_condition_view(count: int) -> BulkConditionView:
     return "matrix" if count <= BULK_MATRIX_MAX_EVENTS else "summary"
 
 
+def usage_text(user: EventModel, name: str) -> str:
+    """사용처 한 항목: '응급', '응급 (꺼짐)', '응급 (≤3 급감)'."""
+    label = user.event_name or ""
+    if name in user.gauge_conditions:
+        detail = gauge_condition_text("", user.gauge_conditions[name]).strip()
+    elif user.conditions.get(name) is False:
+        detail = txt("off", "꺼짐")
+    else:
+        detail = ""
+    return f"{label} ({detail})" if detail else label
+
+
 def row_detail(event: EventModel) -> str:
     if event.is_gauge():
         return txt("{n} cells", "{n}칸", n=event.gauge_cells)

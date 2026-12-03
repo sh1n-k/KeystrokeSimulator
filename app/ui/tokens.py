@@ -1,24 +1,12 @@
 """Design tokens shared by every UI: colors, spacing and icon glyphs.
 
-Plain constants with no toolkit import, shared by the graph renderer and the
-Qt UI.
+Plain constants with no toolkit import.
 """
 
 # ---------------------------------------------------------------------------
-# Surface — background tones (paper / panel / canvas / sunken / divider)
+# Surface — background tone
 # ---------------------------------------------------------------------------
-SURFACE_PAPER = "#FAF7F2"        # main background
-SURFACE_PANEL = "#F4F0E8"        # nav rail / side panel
 SURFACE_SUNKEN = "#EEE9DD"       # input fields / disabled area
-SURFACE_DIVIDER = "#D9D2C1"      # 1px dividers
-
-
-# ---------------------------------------------------------------------------
-# Ink — text / icon tones
-# ---------------------------------------------------------------------------
-INK_PRIMARY = "#1A1816"
-INK_SECONDARY = "#4A463E"
-INK_MUTED = "#8A8474"
 
 
 # ---------------------------------------------------------------------------
@@ -47,11 +35,6 @@ STATUS_ERROR_BG = "#F7DAD4"
 STATUS_ERROR_FG = "#7A2820"
 STATUS_ERROR_ICON = "✕"      # ✕
 
-
-# ---------------------------------------------------------------------------
-# Semantic — condition
-# ---------------------------------------------------------------------------
-COND_INACTIVE_FG = "#7A2820"
 
 # Capture box outline drawn over the game while the capture HUD is open.
 # Saturated so it reads on both dark and bright game scenes.
