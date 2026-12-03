@@ -15,12 +15,12 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | --- | --- |
 | `app/__main__.py` | GUI 진입점(`app.ui.application.main`) |
 | `app/ui/application.py` | `QApplication` 생성, 앱 아이콘(`app/ui/assets/app_icon.svg`) 적용, 로그·예외 훅, 스타일 적용, SIGINT/SIGTERM 종료 |
-| `app/ui/main_window.py` | 실행 창(대상 앱·실행·수정키 콤보, 상태 배지, 시작 버튼, ⚙ 메뉴). ⚙ "연습 화면…"은 연습 화면을 별도 프로세스(`python -m app.ui.practice_screen`)로 띄우고, 대상 목록에 나타나면 PID로 골라 실행 대상으로 둔다 |
+| `app/ui/main_window.py` | 실행 창(대상 앱·실행·수정키 콤보, 상태 배지, 시작 버튼, ⚙ 메뉴, 접을 수 있는 "최근 입력" — 처음 실행하기 전에는 숨기고 접힘 여부는 `app_state.json`의 `recent_inputs_open`에 둔다). ⚙ "연습 화면…"은 연습 화면을 별도 프로세스(`python -m app.ui.practice_screen`)로 띄우고, 대상 목록에 나타나면 PID로 골라 실행 대상으로 둔다 |
 | `app/ui/practice_screen.py` | 연습 화면 `PracticeWindow`: 색 패치 3개·10칸 게이지(버튼·stdin 명령으로만 변경), 받은 키 목록(지우기 버튼은 목록만 비우고 로그는 남긴다)·선택적 JSONL 로그·캡처 좌표 내보내기. `--state`를 주면 창 위치만 저장·복원한다(실행 창은 `app_state.json`과 따로 `practice_state.json`을 넘긴다. 앱과 함께 닫히며 같은 파일을 동시에 고쳐 쓰지 않게). 패치·게이지는 재현성을 위해 저장하지 않는다. 앱과 같은 프로세스에 띄우지 않는다(실행 대상 PID가 앱 자신이 되면 전역 단축키 listener가 주입 키를 받는다). stdin이 닫히면 닫힌다 |
 | `app/presenters/practice_screen.py` | 연습 화면 상태(`PracticeState`)·stdin 명령(`parse_command`·`apply_command`)·키 로그 줄(`LogEntry`·`log_line`). E2E 스모크도 같은 형식을 쓴다 |
-| `app/presenters/run_controller.py` | `RunController`: 설정·실행 대상 표시, 실행 구성, runtime toggle 세션, 시작/중지, 대상 재시작 추적, 게이지 값 전달, 상태 저장. `RunReadinessMixin`(공통 상태 `RunState` 상속)을 상속하고, 전역 입력 처리는 합성 객체 `input`(`RunInputController`)에 맡긴다 |
+| `app/presenters/run_controller.py` | `RunController`: 설정·실행 대상 표시, 실행 구성, runtime toggle 세션, 시작/중지, 대상 재시작 추적, 게이지 값·최근 입력 전달, 상태 저장. `RunReadinessMixin`(공통 상태 `RunState` 상속)을 상속하고, 전역 입력 처리는 합성 객체 `input`(`RunInputController`)에 맡긴다 |
 | `app/presenters/run_state.py` | `RunState`: `RunController`와 `RunReadinessMixin`이 함께 쓰는 실행 상태 속성 초기화(`__init__`). 입력 쪽 상태는 `RunInputController`가 갖는다 |
-| `app/presenters/run_support.py` | 실행 창 공용 타입(`Readiness`, `RunSelection`, `RunHost`, `StatusAction`)과 순수 helper: 대상 프로세스 매칭(`match_process_index`, `process_index_for_pid`), 실행 가능 이벤트, 게이지 값 표시, legacy 실행 프로필 마이그레이션 |
+| `app/presenters/run_support.py` | 실행 창 공용 타입(`Readiness`, `RunSelection`, `RunHost`, `StatusAction`)과 순수 helper: 대상 프로세스 매칭(`match_process_index`, `process_index_for_pid`), 실행 가능 이벤트, 게이지 값 표시, 최근 입력 목록(`push_recent_input`·`recent_input_lines`), legacy 실행 프로필 마이그레이션 |
 | `app/presenters/run_readiness.py` | `RunReadinessMixin`: 준비 상태(`readiness`), 시작/중지 키(`start_stop_key`), 단축키 안내 문구 |
 | `app/presenters/run_input.py` | `RunInputController`(`RunController.input`, 합성): OS listener 연결·해제, 시작/중지·단축키 묶음 trigger 판정, macOS hotkey tap·폴링 폴백, 마우스 휠·버튼. 입력 쪽 상태(listener, 키 상태, 디바운스 시각, 실행 대상 `run_pid`)를 갖고, 실행 쪽은 `RunInputOwner` 프로토콜(설정·실행 상태 조회, 시작/중지·단축키 묶음 토글)로만 본다 |
 | `app/platform/input_router.py` | OS listener 수명, App Nap 응답성 유지, `Dispatcher` 프로토콜(start/post/stop)로 메인 스레드 전달 |
@@ -105,6 +105,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 - 게이지 조건(`gauge_conditions`)은 `resolve_effective_states`에서 기존 조건과 AND로 판정한다. 값을 모르면 그 게이지를 쓰는 조건은 모두 거짓이다(`drop=False` 포함). 프로필에 없는 게이지를 가리키는 조건도 거짓이다. 게이지 이름은 bool 조건(`conditions`) 후보가 아니며, 복사·직접 편집으로 bool 조건이 게이지를 가리키면 그 조건은 늘 거짓이다(읽힘 여부로 판정하면 `!게이지`가 못 읽을 때 참이 된다). 알려진 한계: 게이지 조건으로 켜지는 파생 상태를 다른 이벤트가 꺼짐(`False`) 조건으로 쓰면, 게이지를 못 읽을 때 파생 상태가 거짓이라 그 조건은 참이 된다(알 수 없음을 파생 상태로 전파하지 않는다).
 - 급감은 게이지마다 하나(`gauge_drop_window_ms`, `gauge_drop_cells`)다. 최근 창 안의 최고값(알 수 없는 프레임 제외) − 현재값 ≥ 칸 수면 참이고, 최고값이 창에서 빠질 때까지 참으로 남는다. 쿨다운이 없으므로 그동안 긴급 동작이 매 루프 다시 눌린다(합의된 동작). 회복(값 증가)은 급감이 아니다. 알 수 없는 프레임은 기록에 넣지 않지만 그 전 기록도 지우지 않으므로, 창 안에서 가려졌다가 낮은 값으로 다시 읽히면 급감이다(가려진 사이의 실제 감소를 잡기 위한 의도된 동작).
 - 게이지 값은 캡처 그룹 평가 중에 모아 두고, 한 사이클의 모든 그룹을 읽었을 때만 반영한다(`_gauge_pending` → `_commit_gauge_readings`). 값이 바뀔 때만 `on_gauge_values` 콜백을 processor 스레드에서 부르며, `RunController`가 `router.post`로 메인 스레드에 넘겨 실행 창에 보인다. 중지했거나 다른 processor로 바뀐 뒤 도착한 값은 버린다.
+- 최근 입력: processor는 동작이 실제로 키·마우스를 누른 순간(`sim.press` 성공 직후)에만 `on_key_pressed(이름, 키)`를 processor 스레드에서 부른다. 대기 동작, 이미 눌린 키라 건너뛴 경우, 수정키 대체 입력은 알리지 않고, 콜백 예외는 키 떼기를 막지 않는다. `RunController.report_key_pressed`가 시각(`time.time()`)을 재 `router.post`로 넘기며, 중지했거나 바뀐 processor의 입력은 버린다. 목록은 최신이 앞이고 10줄이며, 직전 줄과 같은 동작·키면 합쳐 `×횟수`와 마지막 시각만 바꾼다. 실행을 멈춰도 남기고 다음 시작 때 비운다. 프로필 하나로 돌면 이름에서 프로필 접두사를 뺀다.
 - 이벤트를 실행에 로드할 수 있는지는 `EventModel.has_processor_inputs()` 하나로 판정한다. 실행 창 시작 가능 여부(`events_with_processor_inputs`), processor 로드(`_init_event_data`), 작업 공간 배지(`event_issues`)가 이 기준을 함께 쓰며 `tests/test_processor_inputs_consistency.py`가 일치를 검사한다. 영역 모드는 여기에 더해 processor가 캡처본에서 기준 영역을 잘라낼 수 있어야 로드된다.
 - 실행 구성 오류의 종류(중복 이벤트·단축키 묶음)는 `ComposedRunSession.error_kind`로 판단한다. 오류 문구를 문자열로 검사해 분기하지 않는다.
 - runtime toggle의 활성 상태와 trigger 처리는 processor와 `RunController` 사이에서 일치해야 한다.
@@ -123,7 +124,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
   - Quick이 손상됐으면 원본을 `Quick.json.broken-<시각>`으로 옮기고 빈 Quick을 만든다.
 - 수정키 세트는 `modkey_sets.json`에 프로필과 분리 저장한다.
 - 이름 있는 실행 세트는 `run_sets.json`에 저장한다. 실행 창은 프로필과 실행 세트를 한 콤보에서 고르며, 프로필을 고르면 `app_state.json`의 `run_set`에 `__current__`를 쓴다(예전 저장값과 같은 형식).
-- 최근 선택(프로필·실행 세트), 수정키 세트, 창 위치(메인·작업 공간·캡처 HUD)는 `app_state.json`에 저장한다. 프로필 파일은 편집 단위로 유지하고 실행 시에만 합성한다.
+- 최근 선택(프로필·실행 세트), 수정키 세트, 창 위치(메인·작업 공간·캡처 HUD), 실행 창 최근 입력 접힘 여부는 `app_state.json`에 저장한다. 프로필 파일은 편집 단위로 유지하고 실행 시에만 합성한다.
 - 실행은 시작 시점에 불러온 프로필을 쓴다. 작업 공간은 실행 중에도 열리며 편집은 다음 시작부터 반영된다. 실행 중에는 프로필 이름 변경·삭제를 막는다.
 - 작업 공간에서 연 프로필·실행 세트가 실행 창의 실행 대상이 된다. 실행 중에 연 항목은 중지한 뒤 실행 대상이 되며, 시작 직전에 예약된 자동 저장을 먼저 끝낸다.
 - 다중 프로필 실행 시 이벤트 이름·group·조건 키는 `{profile}/{token}` 내부 네임스페이스로 격리한다.

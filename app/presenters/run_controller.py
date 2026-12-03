@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import platform
+import time
 from functools import cached_property
 from pathlib import Path
 
@@ -27,6 +28,8 @@ from app.presenters.run_readiness import RunReadinessMixin
 from app.presenters.run_support import (
     gauge_readings_text,
     process_name,
+    push_recent_input,
+    recent_input_lines,
     runnable_events,
     safe_call,
     selected_process_pid,
@@ -297,6 +300,7 @@ class RunController(RunReadinessMixin):
             self.terminate_event,
             on_target_lost=self.report_target_process_lost,
             on_gauge_values=self.report_gauge_values,
+            on_key_pressed=self.report_key_pressed,
         )
         if not self.keystroke_processor.event_data_list:
             self.keystroke_processor = None
@@ -309,6 +313,9 @@ class RunController(RunReadinessMixin):
             self.input.setup_event_handlers()
 
         self.input.run_pid = selected_process_pid(process)
+        self.recent_inputs = []
+        self.recent_inputs_show_profile = len(self.run_profile_names()) > 1
+        self.host.on_recent_inputs_changed()
         self.keystroke_processor.start()
         self.save_state()
         self.sound_player.play_start_sound()
@@ -332,6 +339,26 @@ class RunController(RunReadinessMixin):
             return
         self.gauge_text = gauge_readings_text(readings)
         self.host.on_gauge_values_changed()
+
+    def report_key_pressed(self, name: str, key: str) -> None:
+        """processor 스레드에서 불린다. 누른 시각은 여기서 재고 표시는 메인 스레드에서 한다."""
+        processor = self.keystroke_processor
+        at = time.time()
+        self.router.post(lambda: self.show_key_pressed(processor, name, key, at))
+
+    def show_key_pressed(
+        self, processor: KeystrokeProcessor | None, name: str, key: str, at: float
+    ) -> None:
+        # 중지 뒤에 도착한 이전 실행의 입력은 버린다.
+        if not self.is_running or processor is None or processor is not self.keystroke_processor:
+            return
+        self.recent_inputs = push_recent_input(self.recent_inputs, name, key, at)
+        self.host.on_recent_inputs_changed()
+
+    def recent_input_lines(self) -> list[str]:
+        return recent_input_lines(
+            self.recent_inputs, show_profile=self.recent_inputs_show_profile
+        )
 
     def follow_restarted_target(self, lost_pid: int) -> None:
         """실행 중 대상 앱을 재시작했으면 새 PID로 이어서 입력한다."""

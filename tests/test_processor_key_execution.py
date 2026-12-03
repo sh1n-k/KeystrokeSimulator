@@ -22,6 +22,7 @@ def _make_processor_stub() -> KeystrokeProcessor:
     proc.current_states = {}
     proc.sim = SimpleNamespace(press=MagicMock(), release=MagicMock())
     proc._calculate_press_duration = lambda _evt: 0.05
+    proc._on_key_pressed = None
     return proc
 
 
@@ -80,6 +81,41 @@ class TestPressKeyAsync(unittest.IsolatedAsyncioTestCase):
         proc.sim.release.assert_called_once_with(65)
         self.assertNotIn("A", proc.pressed_keys)
         self.assertNotIn("A", proc.pressed_key_codes)
+
+    async def test_press_key_async_reports_pressed_action(self):
+        proc = _make_processor_stub()
+        pressed: list[tuple[str, str]] = []
+        proc._on_key_pressed = lambda name, key: pressed.append((name, key))
+
+        async def fake_wait(_end_time, _check_interval=0.02):
+            return None
+
+        proc._wait_until_async = fake_wait
+
+        await proc._press_key_async({"name": "A_EVT", "key": "A"})
+        proc.pressed_keys.add("A")  # 이미 눌린 키는 다시 누르지 않으므로 알리지 않는다
+        await proc._press_key_async({"name": "B_EVT", "key": "A"})
+        await proc._press_key_async({"name": "W_EVT", "key": None, "wait": True})
+
+        self.assertEqual(pressed, [("A_EVT", "A")])
+
+    async def test_press_key_async_releases_even_if_report_fails(self):
+        proc = _make_processor_stub()
+
+        def boom(_name, _key):
+            raise RuntimeError("report failed")
+
+        proc._on_key_pressed = boom
+
+        async def fake_wait(_end_time, _check_interval=0.02):
+            return None
+
+        proc._wait_until_async = fake_wait
+
+        await proc._press_key_async({"name": "A_EVT", "key": "A"})
+
+        proc.sim.press.assert_called_once_with(65)
+        proc.sim.release.assert_called_once_with(65)
 
     async def test_press_key_async_skips_when_terminated(self):
         proc = _make_processor_stub()

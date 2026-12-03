@@ -237,6 +237,45 @@ class TestRunWindow(unittest.TestCase):
         self.window.update_ui()
         self.assertTrue(self.window.lbl_gauges.isHidden())
 
+    def test_recent_inputs_appear_from_first_run_and_stay_after_stop(self) -> None:
+        from app.presenters.run_support import RecentInput
+
+        self.assertTrue(self.window.btn_recent.isHidden())
+
+        self.window.run.is_running = True
+        self.window.update_ui()
+        self.assertFalse(self.window.btn_recent.isHidden())
+        self.assertEqual(self.window.lbl_recent.text(), "None yet")
+
+        self.window.run.recent_inputs = [RecentInput("Rot/A", "1", 0.0, 3)]
+        self.window.on_recent_inputs_changed()
+        self.assertTrue(self.window.lbl_recent.text().endswith("A (1) ×3"))
+
+        self.window.run.is_running = False
+        self.window.update_ui()
+        self.assertFalse(self.window.lbl_recent.isHidden())
+
+    def test_recent_inputs_fold_and_remember(self) -> None:
+        from app.presenters.run_support import RecentInput
+        from app.storage.app_state import StateUtils
+
+        self.window.run.recent_inputs = [RecentInput("Rot/A", "1", 0.0)]
+        self.window.btn_recent.setChecked(False)
+
+        self.assertFalse(self.window.btn_recent.isHidden())
+        self.assertTrue(self.window.lbl_recent.isHidden())
+        self.assertIs(StateUtils.load_main_app_state().get("recent_inputs_open"), False)
+
+    def test_recent_inputs_start_folded_when_saved_folded(self) -> None:
+        from app.storage.app_state import StateUtils
+
+        StateUtils.save_main_app_state(recent_inputs_open=False)
+        window = RunWindow()
+        self.addCleanup(window.deleteLater)
+        window._closing = True
+
+        self.assertFalse(window.btn_recent.isChecked())
+
     def test_blocked_status_shows_one_fix_button(self) -> None:
         self.window.run.readiness = MagicMock(  # type: ignore[method-assign]
             return_value={
