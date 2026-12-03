@@ -1,14 +1,15 @@
 """실행 창 presenter가 함께 쓰는 타입과 순수 helper. UI 툴킷과 무관하다.
 
 준비 상태·선택·Host 프로토콜 타입, 대상 프로세스 이름 매칭, 실행 가능한 이벤트
-고르기, 게이지 한 줄 표시, 예전 실행 프로필 목록 마이그레이션을 둔다.
+고르기, 게이지 한 줄 표시, 최근 입력 목록, 예전 실행 프로필 목록 마이그레이션을 둔다.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, NotRequired, Protocol, TypedDict, cast
 
@@ -52,6 +53,7 @@ class RunHost(Protocol):
     def on_run_state_changed(self) -> None: ...
     def on_status_changed(self) -> None: ...
     def on_gauge_values_changed(self) -> None: ...
+    def on_recent_inputs_changed(self) -> None: ...
     def before_start(self) -> None: ...
     def refresh_processes(self) -> None: ...
     def defer(self, action: Callable[[], None]) -> None: ...
@@ -130,6 +132,51 @@ def gauge_readings_text(readings: list[GaugeReading]) -> str:
         )
         for (name, value, cells), short in zip(readings, locals_, strict=True)
     )
+
+
+RECENT_INPUT_LIMIT = 10
+
+
+@dataclass(frozen=True)
+class RecentInput:
+    """실행 창 '최근 입력' 한 줄. 같은 동작이 연달아 눌리면 `count`만 는다.
+
+    `name`은 실행 중 이름('{프로필}/{이름}'), `at`은 마지막으로 누른 시각(time.time())이다.
+    """
+
+    name: str
+    key: str
+    at: float
+    count: int = 1
+
+
+def push_recent_input(
+    entries: Sequence[RecentInput],
+    name: str,
+    key: str,
+    at: float,
+) -> list[RecentInput]:
+    """새 입력을 맨 앞에 넣는다. 직전 줄과 같은 동작·키면 합치고 시각만 바꾼다."""
+    if entries and entries[0].name == name and entries[0].key == key:
+        head = entries[0]
+        return [RecentInput(name, key, at, head.count + 1), *entries[1:]]
+    return [RecentInput(name, key, at), *entries][:RECENT_INPUT_LIMIT]
+
+
+def recent_input_lines(
+    entries: Sequence[RecentInput], *, show_profile: bool
+) -> list[str]:
+    """'14:03:21.4  응급_생명석 (0) ×12'. 프로필 하나로 돌면 프로필 접두사를 뺀다."""
+    lines: list[str] = []
+    for entry in entries:
+        name = entry.name if show_profile else entry.name.split(NAMESPACE_SEP, 1)[-1]
+        moment = datetime.fromtimestamp(entry.at)
+        stamp = f"{moment:%H:%M:%S}.{moment.microsecond // 100_000}"
+        line = f"{stamp}  {name} ({entry.key})"
+        if entry.count > 1:
+            line += f" ×{entry.count}"
+        lines.append(line)
+    return lines
 
 
 def legacy_run_profiles(state: dict[str, object]) -> list[str]:

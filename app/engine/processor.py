@@ -123,12 +123,15 @@ class KeystrokeProcessor:
         *,
         on_target_lost: Callable[[int], None] | None = None,
         on_gauge_values: Callable[[list[GaugeReading]], None] | None = None,
+        on_key_pressed: Callable[[str, str], None] | None = None,
     ) -> None:
         self.main_app = main_app
         # 게이지 값이 바뀔 때 이 스레드에서 부른다(받는 쪽이 메인 스레드로 넘긴다).
         self._on_gauge_values = on_gauge_values
         # 대상 프로세스가 종료됐을 때 이 스레드에서 부른다(받는 쪽이 메인 스레드로 넘긴다).
         self._on_target_lost = on_target_lost
+        # 동작이 키를 눌렀을 때 (이벤트 이름, 키) 로 이 스레드에서 부른다(받는 쪽이 메인 스레드로 넘긴다).
+        self._on_key_pressed = on_key_pressed
         self._last_alive_check = 0.0
         self.term_event = term_event
         self.os_type = platform.system()
@@ -1025,6 +1028,7 @@ class KeystrokeProcessor:
         try:
             self.sim.press(code)
             down = True
+            self._emit_key_pressed(evt["name"], key)
             target_duration = self._calculate_press_duration(evt)
             await self._wait_until_async(time.monotonic() + target_duration)
             self._log_key_execution("Async", evt, target_duration, state_snapshot)
@@ -1046,6 +1050,15 @@ class KeystrokeProcessor:
             cooldown_s = evt.get("cooldown_s", 0.0)
             if down and cooldown_s > 0:
                 self._start_cooldown(evt, cooldown_s)
+
+    def _emit_key_pressed(self, name: str, key: str) -> None:
+        callback = self._on_key_pressed
+        if callback is None:
+            return
+        try:
+            callback(name, key)
+        except Exception as exc:
+            logger.debug(f"Key pressed callback failed: {exc}")
 
     def _start_cooldown(self, evt: EventData, cooldown_s: float) -> None:
         """키를 뗀 시점부터 센다. 실행 중복 제거로 함께 묶이는 같은 입력의

@@ -18,6 +18,7 @@ def make_processor_stub(event_data_list=None) -> KeystrokeProcessor:
     proc.runtime_toggle_active = False
     proc._cooldown_until = {}
     proc._on_gauge_values = None
+    proc._on_key_pressed = None
     proc._init_gauge_state()
     return proc
 

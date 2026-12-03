@@ -1296,5 +1296,108 @@ class TestGaugeValues(unittest.TestCase):
             app.report_gauge_values,
         )
 
+class TestRecentInputs(unittest.TestCase):
+    def _running_app(self) -> RunController:
+        app = _make_app_stub()
+        app.is_running = True
+        app.keystroke_processor = MagicMock()
+        return app
+
+    def test_push_merges_repeats_and_keeps_ten_newest_first(self):
+        from app.presenters.run_support import RecentInput, push_recent_input
+
+        entries: list[RecentInput] = []
+        entries = push_recent_input(entries, "P/A", "1", 1.0)
+        entries = push_recent_input(entries, "P/A", "1", 2.0)
+        self.assertEqual(entries, [RecentInput("P/A", "1", 2.0, 2)])
+
+        for i in range(12):
+            entries = push_recent_input(entries, f"P/E{i}", "2", 10.0 + i)
+        self.assertEqual(len(entries), 10)
+        self.assertEqual(entries[0].name, "P/E11")
+        self.assertEqual(entries[-1].name, "P/E2")
+
+    def test_same_action_with_other_key_is_a_new_line(self):
+        from app.presenters.run_support import push_recent_input
+
+        entries = push_recent_input([], "P/A", "1", 1.0)
+        entries = push_recent_input(entries, "P/A", "2", 2.0)
+        self.assertEqual([e.key for e in entries], ["2", "1"])
+
+    def test_lines_show_time_name_key_and_count(self):
+        from datetime import datetime
+
+        from app.presenters.run_support import RecentInput, recent_input_lines
+
+        at = datetime(2026, 12, 3, 14, 3, 21, 450_000).timestamp()
+        entries = [RecentInput("P/응급", "0", at, 12), RecentInput("P/일반", "F1", at)]
+        self.assertEqual(
+            recent_input_lines(entries, show_profile=False),
+            ["14:03:21.4  응급 (0) ×12", "14:03:21.4  일반 (F1)"],
+        )
+        self.assertEqual(
+            recent_input_lines(entries[1:], show_profile=True),
+            ["14:03:21.4  P/일반 (F1)"],
+        )
+
+    def test_press_is_posted_and_shown_on_main_thread(self):
+        app = self._running_app()
+
+        RunController.report_key_pressed(app, "P/A", "1")
+
+        self.assertEqual(app.recent_inputs, [])
+        app.router.post.call_args.args[0]()
+        self.assertEqual([(e.name, e.key) for e in app.recent_inputs], [("P/A", "1")])
+        app.host.on_recent_inputs_changed.assert_called_once_with()
+
+    def test_presses_from_a_stopped_or_replaced_processor_are_dropped(self):
+        app = self._running_app()
+        RunController.report_key_pressed(app, "P/A", "1")
+        posted = app.router.post.call_args.args[0]
+
+        app.keystroke_processor = MagicMock()  # 다시 시작했다
+        posted()
+        app.is_running = False
+        RunController.show_key_pressed(app, app.keystroke_processor, "P/A", "1", 1.0)
+
+        self.assertEqual(app.recent_inputs, [])
+        app.host.on_recent_inputs_changed.assert_not_called()
+
+    def test_stop_keeps_recent_inputs(self):
+        from app.presenters.run_support import RecentInput
+
+        app = self._running_app()
+        app.recent_inputs = [RecentInput("P/A", "1", 1.0)]
+
+        RunController.stop_simulation(app)
+
+        self.assertEqual(len(app.recent_inputs), 1)
+
+    @patch("app.presenters.run_controller.KeystrokeProcessor")
+    @patch("app.presenters.run_controller.load_profile")
+    def test_start_clears_list_and_wires_callback(self, mock_load_profile, mock_processor_cls):
+        from app.presenters.run_support import RecentInput
+
+        app = _make_app_stub()
+        app.selected_process.set("Game (4321)")
+        app.selected_profile.set("Quick")
+        app.recent_inputs = [RecentInput("P/A", "1", 1.0)]
+        app.recent_inputs_show_profile = True
+        mock_load_profile.return_value = ProfileModel(
+            name="Quick",
+            event_list=[EventModel(event_name="A", use_event=True, key_to_enter="A")],
+        )
+
+        self.assertTrue(RunController.start_simulation(app))
+
+        self.assertEqual(app.recent_inputs, [])
+        self.assertFalse(app.recent_inputs_show_profile)
+        app.host.on_recent_inputs_changed.assert_called_with()
+        self.assertEqual(
+            mock_processor_cls.call_args.kwargs["on_key_pressed"],
+            app.report_key_pressed,
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

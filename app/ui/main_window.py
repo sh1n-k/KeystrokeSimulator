@@ -214,6 +214,23 @@ class RunWindow(QMainWindow):
         style.caption(self.lbl_gauges)
         self.lbl_gauges.hide()
         root.addWidget(self.lbl_gauges)
+        # 최근에 누른 입력(최신이 위). 실행한 적이 없으면 숨기고, 멈춰도 남긴다.
+        self.btn_recent = QToolButton()
+        self.btn_recent.setAutoRaise(True)
+        self.btn_recent.setCheckable(True)
+        self.btn_recent.setChecked(True)
+        self.btn_recent.toggled.connect(self._on_recent_toggled)
+        self.btn_recent.hide()
+        root.addWidget(self.btn_recent, 0, Qt.AlignmentFlag.AlignLeft)
+        self.lbl_recent = QLabel()
+        # 긴 '{프로필}/{이름}'이 창 너비를 늘리지 않게 줄바꿈한다.
+        self.lbl_recent.setWordWrap(True)
+        style.caption(self.lbl_recent)
+        self.lbl_recent.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.lbl_recent.hide()
+        root.addWidget(self.lbl_recent)
         root.addStretch(1)
 
         dock = QHBoxLayout()
@@ -444,6 +461,43 @@ class RunWindow(QMainWindow):
         self.lbl_gauges.setText(text)
         self.lbl_gauges.setVisible(bool(text))
 
+    def on_recent_inputs_changed(self) -> None:
+        self._update_recent_inputs()
+        if not self.run.recent_inputs:
+            # 다시 시작해 목록을 비웠으면 늘어났던 창 높이를 되돌린다.
+            QTimer.singleShot(0, self._fit_height)
+
+    def _update_recent_inputs(self) -> None:
+        lines = self.run.recent_input_lines()
+        visible = self.run.is_running or bool(lines)
+        if not visible and not self.btn_recent.isHidden():
+            # 입력 없이 멈춰 섹션이 사라지면 늘어났던 창 높이를 되돌린다.
+            QTimer.singleShot(0, self._fit_height)
+        open_ = self.btn_recent.isChecked()
+        mark = tokens.ICON_EXPANDED if open_ else tokens.ICON_COLLAPSED
+        self.btn_recent.setText(f"{mark} {txt('Recent inputs', '최근 입력')}")
+        self.btn_recent.setVisible(visible)
+        self.lbl_recent.setText(
+            "\n".join(lines) if lines else txt("None yet", "아직 없음")
+        )
+        self.lbl_recent.setVisible(visible and open_)
+
+    def _on_recent_toggled(self, checked: bool) -> None:
+        StateUtils.save_main_app_state(recent_inputs_open=checked)
+        self._update_recent_inputs()
+        if not checked:
+            QTimer.singleShot(0, self._fit_height)
+
+    def _fit_height(self) -> None:
+        # 숨긴 줄만큼 최소 높이가 줄도록 안쪽부터 레이아웃을 먼저 다시 잰다.
+        central = self.centralWidget()
+        for layout in (central.layout() if central else None, self.layout()):
+            if layout is not None:
+                layout.activate()
+        height = self.sizeHint().height()
+        if height < self.height():
+            self.resize(self.width(), height)
+
     def before_start(self) -> None:
         hud = self.quick_hud
         is_open = getattr(hud, "is_open", None)
@@ -515,6 +569,11 @@ class RunWindow(QMainWindow):
         modkey_set = state.get("modkey_set")
         if isinstance(modkey_set, str) and modkey_set:
             self.load_modkey_sets(modkey_set)
+        recent_open = state.get("recent_inputs_open")
+        if isinstance(recent_open, bool):
+            self.btn_recent.blockSignals(True)
+            self.btn_recent.setChecked(recent_open)
+            self.btn_recent.blockSignals(False)
         pos = StateUtils.parse_slash_int_pair(state.get("main_pos"))
         # 저장된 위치가 없거나 지금 화면 밖이면(모니터 분리 등) 가운데에 둔다.
         if pos is not None and any(
@@ -586,6 +645,7 @@ class RunWindow(QMainWindow):
         self._missing_permissions = list(snapshot.get("missing_permissions", []))
         self.lbl_run_status.setText(self.run.run_dock_text(running))
         self._update_gauges()
+        self._update_recent_inputs()
 
     @staticmethod
     def _status_action_label(action: StatusAction) -> str:

@@ -12,7 +12,7 @@ from pathlib import Path
 from app.domain.models import UserSettings
 from app.engine.processor import KeystrokeProcessor
 from app.platform.input_router import InputRouter
-from app.presenters.run_support import RunHost
+from app.presenters.run_support import RecentInput, RunHost
 from app.storage.settings_storage import USER_SETTINGS_PATH
 from app.utils.sounds import SoundPlayer
 
@@ -42,6 +42,9 @@ class RunState:
         self.terminate_event = threading.Event()
         # 실행 창에 보이는 게이지 현재 값. 실행 중에만 채워진다.
         self.gauge_text = ""
+        # 실행 창 '최근 입력'(최신이 앞). 멈춰도 남기고 다음 시작 때 비운다.
+        self.recent_inputs: list[RecentInput] = []
+        self.recent_inputs_show_profile = False
 
         self.runtime_toggle_enabled = False
         self.runtime_toggle_key: str | None = None
