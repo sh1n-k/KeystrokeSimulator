@@ -4,10 +4,15 @@
 from __future__ import annotations
 
 from app.domain.capture_geometry import CaptureResult
-from app.domain.display_text import ConditionSortColumn, natural_key, sorted_conditions
+from app.domain.display_text import (
+    ConditionSortColumn,
+    natural_key,
+    sorted_conditions,
+    usage_text,
+)
 from app.domain.event_editing import apply_capture, clamp_region, clear_capture
 from app.domain.models import EventModel
-from app.domain.profile_events import rename_condition_references
+from app.domain.profile_events import events_using, rename_condition_references
 from app.domain.validation import (
     MAX_COOLDOWN_MS,
     condition_cycle_if_added,
@@ -181,6 +186,14 @@ class WorkspaceEventEditing(WorkspaceState):
         return sorted_conditions(
             event.conditions, self.condition_sort, self.condition_sort_descending
         )
+
+    def usage_rows(self, event: EventModel) -> list[tuple[EventModel, str]]:
+        """`event`를 조건으로 쓰는 이벤트와 표시 문자열(목록 순서)."""
+        name = event.event_name or ""
+        return [
+            (user, usage_text(user, name))
+            for user in events_using(self.profile.event_list, name)
+        ]
 
     def condition_candidates(
         self, target: EventModel

@@ -234,6 +234,12 @@ def referenced_event_names(events: Iterable[EventModel]) -> set[str]:
     return names
 
 
+def events_using(events: Iterable[EventModel], name: str) -> list[EventModel]:
+    """`name`을 조건(켜짐·꺼짐·게이지 조건)으로 쓰는 이벤트. 목록 표시 순서다."""
+    ordered = [e for section in build_event_sections(events) for e in section.events]
+    return [e for e in ordered if name in e.conditions or name in e.gauge_conditions]
+
+
 def shared_conditions(
     events: Iterable[EventModel], order: Sequence[str] = ()
 ) -> list[tuple[str, int, int]]:

@@ -297,29 +297,6 @@ class TestGaugeDisplay(unittest.TestCase):
         self.assertFalse(clash.has_processor_inputs())
         self.assertIn("same as the fill color", event_issues(clash)[0])
 
-    def test_graph_edges(self):
-        from app.domain.event_graph_layout import build_graph
-        from app.domain.models import ProfileModel
-
-        profile = ProfileModel(
-            event_list=[
-                _gauge(),
-                EventModel(
-                    event_name="Potion",
-                    gauge_conditions={
-                        "HP": GaugeCondition(min_cells=4, max_cells=6),
-                        "Gone": GaugeCondition(drop=False),
-                    },
-                ),
-            ]
-        )
-        nodes, edges = build_graph(profile)
-        self.assertEqual(
-            [(e.src, e.dst, e.state, e.label) for e in edges],
-            [("evt_0", "evt_1", None, "4~6"), ("missing_0", "evt_1", None, "!drop")],
-        )
-        self.assertTrue(nodes[-1].missing)
-
 
 if __name__ == "__main__":
     unittest.main()

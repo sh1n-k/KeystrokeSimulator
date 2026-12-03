@@ -43,7 +43,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/storage/profile_storage.py` | `profiles/*.json` 직렬화와 호환 로딩, 프로필 표시 순서 |
 | `app/storage/modkey_sets_storage.py` | `modkey_sets.json` 수정키 세트 저장 |
 | `app/storage/run_sets_storage.py` | `run_sets.json` 이름 있는 실행 세트 저장 |
-| `app/domain/profile_events.py` | 이벤트 복사·조건 참조, 상태/동작 묶음과 표시 순서(=우선순위), 되돌리기 스냅숏, 자동 저장 dirty fingerprint |
+| `app/domain/profile_events.py` | 이벤트 복사·조건 참조, 사용처(`events_using`: 이름을 조건·게이지 조건으로 쓰는 이벤트, 목록 순서), 상태/동작 묶음과 표시 순서(=우선순위), 되돌리기 스냅숏, 자동 저장 dirty fingerprint |
 | `app/domain/validation.py` | 이름 중복·순환 조건·영역 경계·타이밍 검증, 숫자 입력·시작/중지 키 검증 |
 | `app/domain/run_composition.py` | 다중 프로필 실행 시 이벤트/group 네임스페이스 합성 |
 | `app/domain/runtime_toggle.py` | 단축키 묶음 trigger 정규화·표시·검증 |
@@ -58,19 +58,19 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/presenters/workspace_state.py` | `WorkspaceState`: 공통 상태, `WorkspaceView`·`WorkspaceError`, 실행 중 편집 정책(`guard_running`), 되돌리기, 자동 저장(`_changed`·`_save`) |
 | `app/presenters/workspace_catalog.py` | `WorkspaceCatalog`: 프로필·실행 세트 목록·열기·CRUD, 실행 세트 구성, 프로필 헤더·실행 옵션 |
 | `app/presenters/workspace_events.py` | `WorkspaceEvents`·`BulkAction`: 이벤트 추가·복사·삭제, 일괄 동작·일괄 조건, 순서·정렬, 그룹, 다른 프로필로 복사 |
-| `app/presenters/workspace_event_editing.py` | `WorkspaceEventEditing`: 단일 이벤트 필드, 조건, 타이밍·매칭 방식, 캡처 적용·화면 지우기 |
+| `app/presenters/workspace_event_editing.py` | `WorkspaceEventEditing`: 단일 이벤트 필드, 조건, 사용처 행(`usage_rows`), 타이밍·매칭 방식, 캡처 적용·화면 지우기 |
 | `app/presenters/workspace_gauge.py` | `WorkspaceGauge`: 게이지 편집(칸 수·끝점·빈 칸 색·급감), 점 위치 확인, 게이지 조건 |
-| `app/ui/workspace.py` | 작업 공간 창(사이드바·목록·상세·그래프 탭 배치) |
+| `app/ui/workspace.py` | 작업 공간 창(사이드바·목록·상세 배치). 상세 패널 사용처 링크로 이벤트를 고르며, 검색에 가려 있으면 검색을 지운다 |
 | `app/ui/workspace_tree.py` | 가운데 목록: 상태/동작 묶음, 드래그 순서 |
-| `app/ui/workspace_detail.py` | 오른쪽 상세 패널 `EventDetailPanel`: 기본 편집기(이름·종류·키·그룹·사용·단축키 묶음), 조건 표·추가, 표시 갱신. 아래 섹션 mixin을 상속한다 |
+| `app/ui/workspace_detail.py` | 오른쪽 상세 패널 `EventDetailPanel`: 기본 편집기(이름·종류·키·그룹·사용·단축키 묶음), 조건 표·추가, 사용처(상태·게이지는 늘, 동작은 다른 이벤트가 쓸 때만 보이고 링크로 그 이벤트를 고른다), 표시 갱신. 아래 섹션 mixin을 상속한다 |
 | `app/ui/workspace_detail_base.py` | `DetailPanelBase`(시그널, 섹션 공용 속성 타입), `PANEL_WIDTH`, 공용 위젯 helper |
 | `app/ui/workspace_detail_screen.py` | `ScreenSectionMixin`: 화면 지정 미리보기·지우기, HUD 캡처 연결(`open_capture`), 고급 설정(타이밍·반전·모드·영역 크기) |
 | `app/ui/workspace_detail_gauge.py` | `GaugeSectionMixin`: 게이지 편집·게이지 조건, 점 위치 확인, 정지 화면 선택 창 |
 | `app/ui/workspace_detail_bulk.py` | `BulkSectionMixin`: 다중 선택 일괄 동작(사용·단축키 묶음·그룹·조건 추가/변경/제거, 조건 행렬·요약 표) |
-| `app/ui/workspace_panels.py` | 사이드바, 프로필 헤더(이름·즐겨찾기), 실행 옵션(단축키 묶음), 실행 세트 편집, 그래프 보기 |
+| `app/ui/workspace_panels.py` | 사이드바, 프로필 헤더(이름·즐겨찾기), 실행 옵션(단축키 묶음), 실행 세트 편집 |
 | `app/presenters/workspace_sidebar.py` | 사이드바 항목 종류와 항목별 동작 목록(Quick 이름 변경·삭제 없음) |
 | `app/presenters/quick_capture.py` | 빠른 이벤트를 Quick 프로필 뒤에 자동 번호로 추가 |
-| `app/domain/display_text.py` | 목록 묶음 제목·설명, 조건 요약, 행 배지, 실행 창 콤보 표시 문자열 |
+| `app/domain/display_text.py` | 목록 묶음 제목·설명, 조건 요약, 사용처 항목(`usage_text`), 행 배지, 실행 창 콤보 표시 문자열 |
 | `app/domain/event_editing.py` | 이벤트 실행 불가 사유(게이지 포함), 캡처 적용·지우기, 영역 크기 보정 |
 | `app/domain/gauge.py` | 게이지 칸 좌표 균등 분할, 칸 판정(채움·빈 칸·알 수 없음), 연속 채움 칸 수, 급감·게이지 조건 판정, 칸 수 변경 시 비율 조정, 표시 문자열 |
 | `app/engine/gauge_probe.py` | 작업 공간 "점 위치 확인": 실행과 같은 화면 백엔드·칸 판정으로 측정점을 한 번 읽는다(작업 스레드). `grab_rect`는 정지 화면 선택 창도 쓴다 |
@@ -79,13 +79,11 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | `app/presenters/settings_form.py`, `app/ui/settings_dialog.py` | 설정 검증·저장과 설정 창 |
 | `app/presenters/modkeys_form.py`, `app/ui/modkeys_dialog.py` | 수정키 세트 편집과 편집 창 |
 | `app/ui/dialogs.py` | 보조 창 공용 위젯(`KeyCaptureEdit`) |
-| `app/domain/event_graph_layout.py` | 조건·그룹 관계 그래프의 노드·간선 구성과 배치 계산 |
-| `app/ui/event_graph.py` | 관계 그래프 PIL 렌더링(토큰 색)과 PNG 캐시 |
 | `app/utils/i18n.py` | 언어 상태, 언어 정규화와 `txt()` 선택 helper |
 | `app/utils/sounds.py`, `app/utils/notification_sound_packs.py` | 알림음 재생(miniaudio)과 사운드 팩 정의·선택 |
 | `app/utils/_classic_notification_sounds.py`, `app/utils/_soft_notification_sounds.py`, `app/utils/_toggle_notification_sounds.py`, `app/utils/sound_assets.py` | base64 오디오만 담은 데이터 모듈. 손으로 고치지 않는다(soft 계열은 `uv run -m scripts.generate_soft_notification_sounds`로 생성). 한 줄이 수만 자라 `.rgignore`로 ripgrep 검색에서 뺐다 |
 | `app/utils/exception_hooks.py` | 처리되지 않은 예외(메인·스레드)를 로그로 남기는 훅 |
-| `app/storage/json_objects.py` | JSON 객체를 문자열 키 dict로 바꾸는 저장소 공용 helper. 저장소의 상태 파일(프로필·설정·실행 세트·수정키 세트·`app_state.json`)은 여기의 `write_text_atomic`(같은 디렉터리 `<이름>.tmp`에 쓰고 교체, Windows 일시 잠금은 짧게 재시도)으로 쓴다. 그래프 캐시 같은 재생성 가능한 파일은 예외 |
+| `app/storage/json_objects.py` | JSON 객체를 문자열 키 dict로 바꾸는 저장소 공용 helper. 저장소의 상태 파일(프로필·설정·실행 세트·수정키 세트·`app_state.json`)은 여기의 `write_text_atomic`(같은 디렉터리 `<이름>.tmp`에 쓰고 교체, Windows 일시 잠금은 짧게 재시도)으로 쓴다. |
 | `app/ui/tokens.py` | 툴킷과 무관한 색상·간격·아이콘 토큰 |
 | `app/ui/style.py` | Qt 스타일 적용, 상태 배지·시작 버튼 색. 일반 위젯은 플랫폼 기본 스타일과 시스템 라이트/다크를 따른다 |
 
@@ -175,7 +173,7 @@ UI는 PySide6(Qt) 하나다. 패키지 의존 방향은 `ui` → `presenters` �
 | --- | --- | --- | --- |
 | 이벤트 스키마·복사 | `app/domain/models.py` (`has_processor_inputs` 포함), `app/domain/profile_events.py` (`EVENT_DIRTY_FIELD_NAMES` / `event_fingerprint`), `app/storage/profile_storage.py`, `app/presenters/workspace_events.py`·`workspace_event_editing.py`, `app/ui/workspace_detail*.py`, `app/presenters/capture_controller.py`, `app/engine/processor.py` | `test_event_data_conversion.py`, `test_event_copy_sync.py`, `test_profile_json_storage.py`, `test_event_dirty_fingerprint.py`, `test_processor_inputs_consistency.py` | 캡처·편집 또는 실행 의미가 바뀌면 앱과 프로필, 실제 실행 |
 | 게이지 | `app/domain/models.py` (`GaugeCondition`, `is_gauge`, `has_processor_inputs`), `app/domain/gauge.py`, `app/domain/profile_events.py`, `app/storage/profile_storage.py`, `app/domain/run_composition.py`, `app/engine/processor.py` (`_gauge_event_data`, `_read_gauge`, `_commit_gauge_readings`), `app/engine/cycle_decision.py` (`gauge_conditions_match`), `app/presenters/workspace_gauge.py`, `app/ui/workspace_detail.py`·`workspace_detail_gauge.py`, `app/presenters/run_controller.py` (`report_gauge_values`), `app/ui/main_window.py` | `test_gauge.py`, `test_processor_gauge.py`, `test_profile_json_storage.py`, `test_workspace_model.py`, `test_qt_workspace.py`, `test_run_controller.py` | 실제 실행 7 |
-| 작업 공간 목록·순서 | `app/domain/profile_events.py`, `app/domain/display_text.py`, `app/presenters/workspace_events.py`, `app/ui/workspace_tree.py`, `app/ui/workspace.py` | `test_workspace_order.py`, `test_workspace_model.py`, `test_display_text.py`, `test_qt_workspace.py` | 앱과 프로필, 조건·그룹과 그래프 |
+| 작업 공간 목록·순서 | `app/domain/profile_events.py`, `app/domain/display_text.py`, `app/presenters/workspace_events.py`, `app/ui/workspace_tree.py`, `app/ui/workspace.py` | `test_workspace_order.py`, `test_workspace_model.py`, `test_display_text.py`, `test_qt_workspace.py` | 앱과 프로필, 조건·그룹과 사용처 |
 | 설정 | `UserSettings` (incl. `notification_sound_pack`, `runtime_toggle_sound_pack`, `runtime_toggle_sound_enabled`), `app/storage/settings_storage.py`, `app/presenters/settings_form.py`, `app/ui/settings_dialog.py`, `app/utils/sounds.py` / `notification_sound_packs.py`, 설정 소비 경로 | `test_settings_storage.py`, `test_settings_form.py`, `test_qt_settings_dialog.py`, `test_notification_sound_packs.py`, `test_keystroke_sounds.py` | 표시·재시작 복원·실행 동작이 바뀌면 설정과 복원 |
 | runtime toggle(단축키 묶음) | 모델·저장 필드, `app/domain/runtime_toggle.py`, `app/ui/workspace_panels.py`, `app/ui/workspace_detail.py`·`workspace_detail_bulk.py`, `app/presenters/run_controller.py`·`run_input.py`·`run_readiness.py`, `app/engine/processor.py`·`cycle_decision.py` | `test_profile_json_storage.py`, `test_resolve_effective_states.py`, `test_cycle_decision.py`, `test_condition_and_core_logic.py`, `test_run_controller.py` | 실제 실행; Windows system/hotkey 변경은 Windows 필수 |
 | 프로필 경로·저장 | `app/storage/profile_storage.py`, `app/storage/profile_display.py`, `app/ui/main_window.py`, `app/presenters/workspace_catalog.py`·`workspace_state.py` | `test_profile_json_storage.py`, `test_profile_display.py`, `test_qt_main_window.py`, `test_workspace_model.py` | 앱과 프로필 |

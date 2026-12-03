@@ -20,9 +20,11 @@ from app.domain.display_text import (
     section_note,
     section_title,
     sorted_conditions,
+    usage_text,
 )
 from app.presenters.workspace_sidebar import sidebar_actions
-from app.domain.profile_events import build_event_sections
+from app.domain.models import GaugeCondition
+from app.domain.profile_events import build_event_sections, events_using
 from app.utils.i18n import set_language
 
 
@@ -160,3 +162,24 @@ class TestConditionSort(unittest.TestCase):
             sorted_conditions(CONDS, "state", True),
             [("Buff", False), ("사거리 5", False), ("aura", True), ("사거리 30", True)],
         )
+
+
+class TestUsages(unittest.TestCase):
+    def setUp(self):
+        set_language("en")
+
+    def test_users_in_list_order_with_how_they_use_it(self):
+        events = [
+            rule("b", "g", 1, key_to_enter="2", conditions={"S": False}),
+            rule("a", "g", 0, key_to_enter="1", conditions={"S": True}),
+            signal("S"),
+            rule("hp", key_to_enter="3", gauge_conditions={"HP": GaugeCondition(max_cells=3, drop=True)}),
+            rule("other", key_to_enter="4"),
+        ]
+        users = events_using(events, "S")
+        self.assertEqual([e.event_name for e in users], ["a", "b"])
+        self.assertEqual([usage_text(e, "S") for e in users], ["a", "b (off)"])
+        hp_users = events_using(events, "HP")
+        self.assertEqual([usage_text(e, "HP") for e in hp_users], ["hp (≤3 drop)"])
+        ranged = rule("mid", gauge_conditions={"HP": GaugeCondition(min_cells=4, max_cells=6, drop=False)})
+        self.assertEqual(usage_text(ranged, "HP"), "mid (4~6 no drop)")

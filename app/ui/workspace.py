@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStackedWidget,
-    QTabWidget,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -44,7 +43,6 @@ from app.ui import style
 from app.ui.workspace_detail import EventDetailPanel
 from app.ui.workspace_detail_base import PANEL_WIDTH
 from app.ui.workspace_panels import (
-    GraphView,
     ProfileHeader,
     RunSetEditor,
     RuntimeToggleBox,
@@ -81,10 +79,6 @@ class WorkspaceHost(Protocol):
     def follow_renamed_run_set(self, old: str, new: str) -> None: ...
     def follow_workspace_item(self, kind: str, name: str) -> None: ...
     def update_ui(self) -> None: ...
-
-
-def profiles_dir_cache(profiles_dir: Path) -> Path:
-    return profiles_dir / "_graphs"
 
 
 class WorkspaceWindow(QMainWindow):
@@ -222,8 +216,6 @@ class WorkspaceWindow(QMainWindow):
             toolbar.addWidget(button)
         profile_box.addLayout(toolbar)
 
-        self.tabs = QTabWidget()
-        self.tabs.setDocumentMode(True)
         self.tree = EventTree(
             on_select=self._on_tree_select,
             on_move=self.model.move_event,
@@ -238,11 +230,7 @@ class WorkspaceWindow(QMainWindow):
                 )
             ),
         )
-        self.graph = GraphView(profiles_dir_cache(self.model.profiles_dir))
-        self.tabs.addTab(self.tree, txt("List", "목록"))
-        self.tabs.addTab(self.graph, txt("Graph", "그래프"))
-        self.tabs.currentChanged.connect(self._on_tab_changed)
-        profile_box.addWidget(self.tabs, 1)
+        profile_box.addWidget(self.tree, 1)
         self.center.addWidget(self.profile_view)
 
         self.run_set_view = RunSetEditor(
@@ -256,6 +244,7 @@ class WorkspaceWindow(QMainWindow):
             self.model,
             running_getter=self.model.running_getter,
             selection_getter=self.tree.selected_events,
+            open_event=self._open_event,
         )
         self.content_splitter.addWidget(self.detail)
         self.content_splitter.setStretchFactor(0, 1)
@@ -348,7 +337,6 @@ class WorkspaceWindow(QMainWindow):
             )
             self.detail.show_events([])
             self._refresh_chrome()
-            self._refresh_graph_if_visible()
         else:
             self.header.hide()
             self._sync_top_bar()
@@ -418,7 +406,6 @@ class WorkspaceWindow(QMainWindow):
                 self.setWindowTitle(
                     f"{txt('Workspace', '작업 공간')} - {self.model.prof_name}"
                 )
-                self._refresh_graph_if_visible()
         else:
             self.lbl_save.setText(txt("Save failed", "저장 실패"))
             self.lbl_save.setStyleSheet(style.badge_qss("error"))
@@ -484,15 +471,6 @@ class WorkspaceWindow(QMainWindow):
     def _on_toggle_changed(self, enabled: bool, key: str | None) -> None:
         self.model.set_runtime_toggle(enabled, key)
         self._sync_options_label()
-
-    def _on_tab_changed(self, _index: int) -> None:
-        self._refresh_graph_if_visible()
-
-    def _refresh_graph_if_visible(self) -> None:
-        if self._closed or self.model.mode != "profile":
-            return
-        if self.tabs.currentWidget() is self.graph:
-            self.graph.show_profile(self.model.profile, self.model.prof_name)
 
     # ── running policy ─────────────────────────────────────────────────
 
@@ -647,6 +625,12 @@ class WorkspaceWindow(QMainWindow):
             self.entry_search.clear()
             return
         self.close()
+
+    def _open_event(self, event: EventModel) -> None:
+        """사용처 링크: 검색에 가려 있으면 검색을 지우고 그 이벤트를 고른다."""
+        if not self.tree.index_of(event).isValid():
+            self.entry_search.clear()
+        self.tree.select([event])
 
     def _on_tree_select(self, events: list[EventModel]) -> None:
         self.detail.show_events(events)
