@@ -46,7 +46,8 @@ class MacKeyPollListener:
         *,
         start_stop_trigger: TriggerProvider,
         runtime_trigger: TriggerProvider,
-        target_active: ActiveProvider,
+        start_stop_active: ActiveProvider,
+        runtime_active: ActiveProvider,
         on_start_stop: VoidCallback,
         on_runtime_toggle: VoidCallback,
         interval_ms: int = 15,
@@ -73,7 +74,10 @@ class MacKeyPollListener:
             "start": max(0.0, float(debounce_seconds)),
             "runtime": max(0.0, float(runtime_debounce_seconds)),
         }
-        self._target_active = target_active
+        self._allowed: dict[Action, ActiveProvider] = {
+            "start": start_stop_active,
+            "runtime": runtime_active,
+        }
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -141,7 +145,7 @@ class MacKeyPollListener:
         if last is not None and now - last < self._debounce[action]:
             return
         self._latched.add(action)
-        if not self._target_active():
+        if not self._allowed[action]():
             return
         self._last_fire[action] = now
         # 예외는 InputRouter가 잡아 기록한다.

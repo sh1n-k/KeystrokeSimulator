@@ -15,11 +15,13 @@ class TestMacKeyPollListener(unittest.TestCase):
         self.start_trigger: str | None = "ALT+SHIFT"
         self.runtime_trigger: str | None = None
         self.active = True
+        self.own_front = False
         self.listener = MacKeyPollListener(
             session,
             start_stop_trigger=lambda: self.start_trigger,
             runtime_trigger=lambda: self.runtime_trigger,
-            target_active=lambda: self.active,
+            start_stop_active=lambda: self.active or self.own_front,
+            runtime_active=lambda: self.active,
             on_start_stop=self.start_stop,
             on_runtime_toggle=self.runtime,
             interval_ms=10,
@@ -79,6 +81,17 @@ class TestMacKeyPollListener(unittest.TestCase):
         self.active = False
         self.mods = frozenset({"ALT", "SHIFT"})
         self.assertEqual(self._ticks(0.0, 0.02, 0.5), (0, 0))
+
+    def test_own_app_front_fires_start_stop_but_not_runtime(self) -> None:
+        self.active = False
+        self.own_front = True
+        self.start_trigger = "F5"
+        self.keys = {"F5"}
+        self.assertEqual(self._ticks(0.0, 0.02), (1, 0))
+        self.start_trigger = None
+        self.runtime_trigger = "Q"
+        self.keys = {"Q"}
+        self.assertEqual(self._ticks(1.0, 1.1), (1, 0))
 
     def test_runtime_key_fires_on_press(self) -> None:
         self.start_trigger = None

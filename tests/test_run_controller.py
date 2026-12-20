@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -1052,11 +1053,19 @@ class TestMacTapProviders(unittest.TestCase):
         return app, mock_tap.call_args.kwargs
 
     @patch("app.presenters.run_controller.ProcessUtils.is_process_active", return_value=True)
-    def test_target_active_uses_cached_pid(self, mock_active):
+    def test_runtime_active_uses_cached_pid(self, mock_active):
         _app, kwargs = self._providers()
 
-        self.assertTrue(kwargs["target_active"]())
+        self.assertTrue(kwargs["runtime_active"]())
         mock_active.assert_called_once_with(1234)
+
+    @patch("app.presenters.run_controller.ProcessUtils.is_process_active")
+    def test_start_stop_active_also_accepts_own_app(self, mock_active):
+        _app, kwargs = self._providers()
+        mock_active.side_effect = lambda pid: pid == os.getpid()
+
+        self.assertTrue(kwargs["start_stop_active"]())
+        self.assertFalse(kwargs["runtime_active"]())
 
     @patch("app.presenters.run_controller.platform.system", return_value="Darwin")
     def test_triggers_follow_settings_and_run_state(self, _system):

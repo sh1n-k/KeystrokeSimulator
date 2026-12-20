@@ -7,6 +7,7 @@ CGEventTap과 폴링 폴백을 맡는다. `RunController`가 `input`으로 하�
 
 from __future__ import annotations
 
+import os
 import platform
 import time
 from typing import Protocol, cast
@@ -234,7 +235,8 @@ class RunInputController:
             self.router,
             start_stop_trigger=self._mac_start_stop_trigger,
             runtime_trigger=self._mac_runtime_trigger,
-            target_active=self._mac_target_active,
+            start_stop_active=self._mac_start_stop_active,
+            runtime_active=self._mac_target_active,
             on_start_stop=self.on_mac_start_stop_chord,
             on_runtime_toggle=self.on_mac_runtime_toggle_chord,
             debounce_seconds=MAC_ALT_SHIFT_DEBOUNCE_SECONDS,
@@ -264,7 +266,8 @@ class RunInputController:
             self.router,
             start_stop_trigger=self._mac_start_stop_trigger,
             runtime_trigger=self._mac_runtime_trigger,
-            target_active=self._mac_target_active,
+            start_stop_active=self._mac_start_stop_active,
+            runtime_active=self._mac_target_active,
             on_start_stop=self.on_mac_start_stop_chord,
             on_runtime_toggle=self.on_mac_runtime_toggle_chord,
             interval_ms=MAC_POLL_INTERVAL_MS,
@@ -275,7 +278,7 @@ class RunInputController:
         self._mac_key_poll_listener = listener
         self.router.add(listener)
 
-    # 아래 셋은 tap/poll 스레드에서 불린다. host(UI)를 읽지 않는다.
+    # 아래 넷은 tap/poll 스레드에서 불린다. host(UI)를 읽지 않는다.
 
     def _mac_start_stop_trigger(self) -> str | None:
         return resolve_start_stop_trigger(self._owner.settings)
@@ -287,6 +290,12 @@ class RunInputController:
 
     def _mac_target_active(self) -> bool:
         return ProcessUtils.is_process_active(self.run_pid)
+
+    def _mac_start_stop_active(self) -> bool:
+        # 시작/중지는 KeySim 창이 앞에 있을 때도 받는다.
+        return self._mac_target_active() or ProcessUtils.is_process_active(
+            os.getpid()
+        )
 
     def on_mac_start_stop_chord(self) -> None:
         """Main-thread: start/stop trigger accepted by bg tap/poller."""

@@ -1,8 +1,9 @@
 """macOS CGEventTap: 시작/중지·단축키 묶음 트리거를 감지하고 가로챈다.
 
 전용 CFRunLoop 스레드에서 돌아 UI 이벤트 루프와 무관하다. 트리거는 키 하나,
-수정키 조합("ALT+SHIFT"), 휠(W_UP/W_DN), 마우스 버튼(MB_2~MB_4)이다. 대상 앱이
-앞에 있을 때만 발동하고, 그때 트리거 입력은 콜백에서 None을 돌려 앞 앱에 전달하지
+수정키 조합("ALT+SHIFT"), 휠(W_UP/W_DN), 마우스 버튼(MB_2~MB_4)이다. 동작별
+활성 조건(시작/중지는 대상 앱이나 KeySim, 단축키 묶음은 대상 앱이 앞에 있을 때)이
+참일 때만 발동하고, 그때 트리거 입력은 콜백에서 None을 돌려 앞 앱에 전달하지
 않는다. 앱이 직접 보낸 입력(`SYNTHETIC_EVENT_MARK`)은 보지 않는다.
 
 탭을 만들려면 손쉬운 사용 권한이 필요하다. start() 뒤 is_active가 False면
@@ -79,7 +80,8 @@ class MacHotkeyTapListener:
         *,
         start_stop_trigger: TriggerProvider,
         runtime_trigger: TriggerProvider,
-        target_active: ActiveProvider,
+        start_stop_active: ActiveProvider,
+        runtime_active: ActiveProvider,
         on_start_stop: VoidCallback,
         on_runtime_toggle: VoidCallback,
         debounce_seconds: float = 0.2,
@@ -98,7 +100,10 @@ class MacHotkeyTapListener:
             "start": max(0.0, float(debounce_seconds)),
             "runtime": max(0.0, float(runtime_debounce_seconds)),
         }
-        self._target_active = target_active
+        self._allowed: dict[Action, ActiveProvider] = {
+            "start": start_stop_active,
+            "runtime": runtime_active,
+        }
 
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -309,7 +314,7 @@ class MacHotkeyTapListener:
         for action, trigger in triggers.items():
             if not trigger or not trigger_matches(trigger, kind, value):
                 continue
-            if not self._target_active():
+            if not self._allowed[action]():
                 return event
             if kind == "wheel":
                 # 한 번 굴림(관성 포함)에 한 번만: 마지막 휠 입력 뒤 쉬었을 때만 발동.
@@ -330,7 +335,7 @@ class MacHotkeyTapListener:
             return False
         down = KeyUtils.mac_modifiers_down()
         chord_down = down == chord
-        fired = chord_down and not self._chord_was_down and self._target_active()
+        fired = chord_down and not self._chord_was_down and self._allowed["start"]()
         if fired:
             self._fire("start", now)
         self._chord_was_down = chord_down
