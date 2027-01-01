@@ -25,7 +25,8 @@ from app.ui import style
 if TYPE_CHECKING:
     from app.ui.capture_hud import CaptureHud
 
-PANEL_WIDTH = 340
+PANEL_WIDTH = 440
+PANEL_MIN_WIDTH = 340
 
 
 def pil_to_pixmap(image: Image.Image) -> QPixmap:

@@ -46,6 +46,7 @@ from app.presenters.workspace_model import WorkspaceModel
 from app.ui import tokens
 from app.ui import style
 from app.ui.workspace_detail_base import (
+    PANEL_MIN_WIDTH,
     error_label,
     section_label,
     set_message,
@@ -95,7 +96,7 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setMinimumWidth(280)
+        self.setMinimumWidth(PANEL_MIN_WIDTH)
         body = QWidget()
         self.setWidget(body)
         root = QVBoxLayout(body)

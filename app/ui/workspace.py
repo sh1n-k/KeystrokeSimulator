@@ -41,7 +41,7 @@ from app.storage.profile_display import QUICK_PROFILE_NAME
 from app.ui import tokens
 from app.ui import style
 from app.ui.workspace_detail import EventDetailPanel
-from app.ui.workspace_detail_base import PANEL_WIDTH
+from app.ui.workspace_detail_base import PANEL_MIN_WIDTH, PANEL_WIDTH
 from app.ui.workspace_panels import (
     ProfileHeader,
     RunSetEditor,
@@ -54,10 +54,25 @@ from app.utils.i18n import txt
 if TYPE_CHECKING:
     from app.ui.capture_hud import CaptureHud
 
-WORKSPACE_DEFAULT_SIZE = (1180, 720)
+WORKSPACE_DEFAULT_SIZE = (1240, 720)
 WORKSPACE_MIN_SIZE = (980, 600)
 STATUS_CLEAR_MS = 6000
 SIDEBAR_WIDTH = 210
+SIDEBAR_MIN_WIDTH = 170
+CENTER_MIN_WIDTH = 360
+
+
+def clamp_workspace_splits(
+    total_width: int, sidebar: int, detail: int
+) -> tuple[int, int]:
+    """창 폭 안에서 사이드바·가운데·상세 패널이 최소 폭을 지키도록 보정한다."""
+    usable = max(total_width, WORKSPACE_MIN_SIZE[0])
+    max_sidebar = max(SIDEBAR_MIN_WIDTH, usable - CENTER_MIN_WIDTH - PANEL_MIN_WIDTH)
+    clamped_sidebar = max(SIDEBAR_MIN_WIDTH, min(sidebar, max_sidebar))
+    right_width = max(CENTER_MIN_WIDTH + PANEL_MIN_WIDTH, usable - clamped_sidebar)
+    max_detail = max(PANEL_MIN_WIDTH, right_width - CENTER_MIN_WIDTH)
+    clamped_detail = max(PANEL_MIN_WIDTH, min(detail, max_detail))
+    return clamped_sidebar, clamped_detail
 
 
 class _RunState(Protocol):
@@ -96,6 +111,8 @@ class WorkspaceWindow(QMainWindow):
         # 실행 중에 다른 항목을 열면 중지한 뒤 그 항목을 실행 대상으로 고른다.
         self._follow_after_run = False
         self._options_open = False
+        self._sidebar_width = SIDEBAR_WIDTH
+        self._detail_width = PANEL_WIDTH
         self.new_signal_hud: CaptureHud | None = None
         self.model = WorkspaceModel(
             self,
@@ -132,7 +149,7 @@ class WorkspaceWindow(QMainWindow):
             on_action=self._on_sidebar_action,
             on_new=self._on_sidebar_new,
         )
-        self.sidebar.setMinimumWidth(170)
+        self.sidebar.setMinimumWidth(SIDEBAR_MIN_WIDTH)
         self.splitter.addWidget(self.sidebar)
         right = QWidget()
         right_box = QVBoxLayout(right)
@@ -253,11 +270,9 @@ class WorkspaceWindow(QMainWindow):
         self.splitter.addWidget(right)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
-        width = WORKSPACE_DEFAULT_SIZE[0]
-        self.splitter.setSizes([SIDEBAR_WIDTH, width - SIDEBAR_WIDTH])
-        self.content_splitter.setSizes(
-            [width - SIDEBAR_WIDTH - PANEL_WIDTH, PANEL_WIDTH]
-        )
+        self.splitter.splitterMoved.connect(self._remember_splitter_widths)
+        self.content_splitter.splitterMoved.connect(self._remember_splitter_widths)
+        self._apply_splitter_widths()
         root.addWidget(self.splitter, 1)
         self.setCentralWidget(central)
 
@@ -325,7 +340,10 @@ class WorkspaceWindow(QMainWindow):
             self.options_bar.show()
             self._sync_options_label()
             self.center.setCurrentWidget(self.profile_view)
+            was_hidden = self.detail.isHidden()
             self.detail.show()
+            if was_hidden:
+                self._apply_splitter_widths()
             self.entry_search.blockSignals(True)
             self.entry_search.clear()
             self.entry_search.blockSignals(False)
@@ -341,6 +359,7 @@ class WorkspaceWindow(QMainWindow):
             self.header.hide()
             self._sync_top_bar()
             self.options_bar.hide()
+            self._remember_splitter_widths()
             self.detail.hide()
             self.run_set_view.load(
                 model.run_set_name, model.run_set_members, model.all_profiles()
@@ -756,25 +775,51 @@ class WorkspaceWindow(QMainWindow):
     def is_open(self) -> bool:
         return not self._closed
 
+    def _remember_splitter_widths(self, *_args: object) -> None:
+        if not self.isVisible():
+            return
+        sizes = self.splitter.sizes()
+        if len(sizes) >= 2 and sizes[0] > 0:
+            self._sidebar_width = sizes[0]
+        content = self.content_splitter.sizes()
+        if not self.detail.isHidden() and len(content) >= 2 and content[1] > 0:
+            self._detail_width = content[1]
+
+    def _apply_splitter_widths(self) -> None:
+        total_width = max(self.width(), WORKSPACE_MIN_SIZE[0])
+        sidebar, detail = clamp_workspace_splits(
+            total_width, self._sidebar_width, self._detail_width
+        )
+        self._sidebar_width, self._detail_width = sidebar, detail
+        self.splitter.setSizes([sidebar, total_width - sidebar])
+        self.content_splitter.setSizes([total_width - sidebar - detail, detail])
+
     def _restore_geometry(self) -> None:
         self.resize(*WORKSPACE_DEFAULT_SIZE)
         state = StateUtils.load_main_app_state() or {}
         pos = StateUtils.parse_slash_int_pair(state.get("workspace_pos"))
         size = StateUtils.parse_slash_int_pair(state.get("workspace_size"))
+        centered = True
         if pos is not None and size is not None:
             width = max(size[0], WORKSPACE_MIN_SIZE[0])
             height = max(size[1], WORKSPACE_MIN_SIZE[1])
+            self.resize(width, height)
             # 저장된 위치가 지금 화면 밖이면(모니터 분리 등) 가운데에 둔다.
             title_bar = QPoint(pos[0] + width // 2, pos[1] + 10)
             if any(
                 s.availableGeometry().contains(title_bar)
                 for s in QGuiApplication.screens()
             ):
-                self.resize(width, height)
                 self.move(pos[0], pos[1])
-                return
-            self.resize(width, height)
-        self._center()
+                centered = False
+        if centered:
+            self._center()
+        splits = StateUtils.parse_slash_int_pair(state.get("workspace_splits"))
+        if splits is not None:
+            self._sidebar_width, self._detail_width = splits
+        else:
+            self._sidebar_width, self._detail_width = SIDEBAR_WIDTH, PANEL_WIDTH
+        self._apply_splitter_widths()
 
     def _center(self) -> None:
         area: QRect = QGuiApplication.primaryScreen().availableGeometry()
@@ -795,10 +840,12 @@ class WorkspaceWindow(QMainWindow):
         for hud in (self.detail.capture_hud, self.new_signal_hud):
             if hud is not None and hud.is_open():
                 hud.close()
+        self._remember_splitter_widths()
         pos = self.pos()
         StateUtils.save_main_app_state(
             workspace_pos=f"{pos.x()}/{pos.y()}",
             workspace_size=f"{self.width()}/{self.height()}",
+            workspace_splits=f"{self._sidebar_width}/{self._detail_width}",
         )
         event.accept()
         host = self.host

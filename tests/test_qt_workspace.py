@@ -7,21 +7,30 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from PIL import Image
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel, QSpinBox, QWidget
+from PySide6.QtWidgets import QComboBox, QLabel, QSpinBox, QToolButton, QWidget
 
 from tests.qt_support import qt_app
 from tests.test_capture_controller import FakeCapturer
 
 from app.domain.capture_geometry import CaptureResult
 from app.domain.models import EventModel, GaugeCondition, ProfileModel, UserSettings
+from app.storage.app_state import StateUtils
 from app.storage.profile_storage import load_profile, save_profile
 from app.storage.run_sets_storage import get_run_set, upsert_run_set
 from app.ui.capture_hud import open_quick_capture
-from app.ui.workspace import WorkspaceWindow, open_workspace
+from app.ui.workspace import (
+    CENTER_MIN_WIDTH,
+    SIDEBAR_MIN_WIDTH,
+    SIDEBAR_WIDTH,
+    WorkspaceWindow,
+    clamp_workspace_splits,
+    open_workspace,
+)
 from app.ui.workspace_detail import WAIT_KEY_ITEM
+from app.ui.workspace_detail_base import PANEL_MIN_WIDTH, PANEL_WIDTH
 from app.utils.i18n import set_language
 
 
@@ -585,24 +594,27 @@ class TestEditing(WorkspaceWindowCase):
         self.ws.tree.select([loose])
         self.assertTrue(detail.gauge_box.isHidden())
         self.assertFalse(detail.gauge_cond_box.isHidden())
-        self.assertTrue(detail.gauge_cond_table.isHidden())
+        self.assertTrue(detail.gauge_cond_list.isHidden())
         detail._fill_gauge_condition_menu()
         (action,) = detail.gauge_cond_menu.actions()
         self.assertEqual(action.text(), "HP")
         action.trigger()
         self.assertEqual(loose.gauge_conditions, {"HP": GaugeCondition(max_cells=1)})
 
-        table = detail.gauge_cond_table
-        self.assertFalse(table.isHidden())
-        lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
+        self.assertFalse(detail.gauge_cond_list.isHidden())
+        row = detail.gauge_cond_rows[0]
+        lo, hi = row.findChildren(QSpinBox)
         self.assertEqual((lo.text(), hi.maximum()), ("—", 5))
         lo.setValue(3)  # 최소 3 > 최대 1: 거부하고 되돌린다
         self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=1))
         self.assertFalse(detail.lbl_gauge_cond_error.isHidden())
-        lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
+        row = detail.gauge_cond_rows[0]
+        lo, hi = row.findChildren(QSpinBox)
         hi.setValue(4)
         self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=4))
-        drop = table.cellWidget(0, 2)
+        row = detail.gauge_cond_rows[0]
+        drop = row.findChild(QComboBox, "gauge_drop")
+        assert drop is not None
         drop.setCurrentIndex(1)
         drop.activated.emit(1)
         self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=4, drop=True))
@@ -610,7 +622,9 @@ class TestEditing(WorkspaceWindowCase):
         saved = next(e for e in self.saved() if e.event_name == "loose")
         self.assertEqual(saved.gauge_conditions, loose.gauge_conditions)
 
-        percent = table.cellWidget(0, 1).findChild(QLabel, "gauge_percent")
+        row = detail.gauge_cond_rows[0]
+        percent = row.findChild(QLabel, "gauge_percent")
+        assert percent is not None
         self.assertEqual(percent.text(), "≤80%")
 
         # 빈 칸 색이 있으면 경고하지 않고, 지우면 0에서 켜지는 동작(loose)을 알린다.
@@ -629,14 +643,20 @@ class TestEditing(WorkspaceWindowCase):
         # 파일을 직접 고쳐 범위를 넘은 값은 잘리지 않고 경고와 함께 보인다.
         hp.gauge_cells = 2
         self.ws.tree.select([loose])
-        lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
+        row = detail.gauge_cond_rows[0]
+        lo, hi = row.findChildren(QSpinBox)
         self.assertEqual(hi.value(), 2)
         hp.gauge_cells = 1
         self.ws.tree.select([hp])
         self.ws.tree.select([loose])
-        self.assertEqual(table.item(0, 0).text(), "HP ⚠")
+        row = detail.gauge_cond_rows[0]
+        name_label = row.findChild(QLabel, "gauge_cond_name")
+        assert name_label is not None
+        self.assertEqual(name_label.text(), "HP ⚠")
 
-        table.cellWidget(0, 3).click()
+        remove = row.findChild(QToolButton, "gauge_cond_remove")
+        assert remove is not None
+        remove.click()
         self.assertEqual(loose.gauge_conditions, {})
 
     def test_wait_item_in_key_combo_sets_wait_action(self) -> None:
@@ -1136,6 +1156,183 @@ class TestRunSetsAndOptions(WorkspaceWindowCase):
         self.assertFalse(self.ws.detail.usage_box.isHidden())
         self.assertTrue(self.ws.detail.lbl_usages.isHidden())
         self.assertFalse(self.ws.detail.lbl_no_usage.isHidden())
+
+    def test_gauge_condition_row_shows_long_korean_name_above_controls(self) -> None:
+        set_language("ko")
+        long_name = "상태 - 대상의 생명력 게이지"
+        self.ws.model.add_gauge(
+            long_name,
+            CaptureResult(
+                position=(100, 50),
+                capture_size=(5, 5),
+                image=Image.new("RGB", (5, 5), (200, 0, 0)),
+                pixel=(0, 0),
+                color=(200, 0, 0),
+            ),
+        )
+        loose = self.event("loose")
+        self.ws.model.add_gauge_condition(loose, long_name)
+        self.ws.show()
+        self.ws.tree.select([loose])
+        self.app.processEvents()
+        self.app.processEvents()
+
+        detail = self.ws.detail
+        self.assertFalse(detail.gauge_cond_list.isHidden())
+        row = detail.gauge_cond_rows[0]
+        name_label = row.findChild(QLabel, "gauge_cond_name")
+        drop = row.findChild(QComboBox, "gauge_drop")
+        remove = row.findChild(QToolButton, "gauge_cond_remove")
+        lo, _hi = row.findChildren(QSpinBox)
+        assert name_label is not None and drop is not None and remove is not None
+
+        self.assertEqual(name_label.text(), long_name)
+        self.assertGreaterEqual(row.height(), row.sizeHint().height())
+        self.assertLess(
+            name_label.mapTo(row, QPoint(0, 0)).y(),
+            lo.mapTo(row, QPoint(0, 0)).y(),
+        )
+        self.assertGreaterEqual(name_label.width(), name_label.fontMetrics().horizontalAdvance(long_name))
+        self.assertEqual(
+            [drop.itemText(i) for i in range(drop.count())],
+            ["급감 무관", "급감", "급감 아님"],
+        )
+
+        remove.click()
+        self.assertEqual(loose.gauge_conditions, {})
+        self.assertTrue(detail.gauge_cond_list.isHidden())
+
+    def test_gauge_condition_row_fits_english_worst_case_at_min_width(self) -> None:
+        set_language("en")
+        gauge = self.ws.model.add_gauge(
+            "Player mana",
+            CaptureResult(
+                position=(100, 50),
+                capture_size=(5, 5),
+                image=Image.new("RGB", (5, 5), (0, 120, 255)),
+                pixel=(0, 0),
+                color=(0, 120, 255),
+            ),
+        )
+        gauge.gauge_cells = 100
+        loose = self.event("loose")
+        loose.gauge_conditions["Player mana"] = GaugeCondition(
+            min_cells=10, max_cells=100, drop=False
+        )
+        self.ws.resize(980, 640)
+        self.ws.splitter.setSizes([SIDEBAR_MIN_WIDTH, 980 - SIDEBAR_MIN_WIDTH])
+        self.ws.content_splitter.setSizes(
+            [980 - SIDEBAR_MIN_WIDTH - PANEL_MIN_WIDTH, PANEL_MIN_WIDTH]
+        )
+        self.ws.show()
+        self.ws.tree.select([loose])
+        self.app.processEvents()
+        self.app.processEvents()
+
+        row = self.ws.detail.gauge_cond_rows[0]
+        drop = row.findChild(QComboBox, "gauge_drop")
+        assert drop is not None
+        self.assertEqual(
+            [drop.itemText(i) for i in range(drop.count())],
+            ["Any drop", "Dropping", "No drop"],
+        )
+        self.assertGreaterEqual(row.height(), row.sizeHint().height())
+        self.assertLessEqual(row.minimumSizeHint().width(), row.width())
+        self.assertLessEqual(
+            drop.mapTo(row, drop.rect().topRight()).x(),
+            row.rect().right(),
+        )
+
+    def test_workspace_splitter_widths_persist_and_survive_run_set(self) -> None:
+        self.ws.show()
+        self.app.processEvents()
+        self.assertEqual(PANEL_WIDTH, 440)
+        self.assertEqual(self.ws.detail.minimumWidth(), PANEL_MIN_WIDTH)
+        self.assertGreaterEqual(self.ws.detail.width(), PANEL_WIDTH - 20)
+
+        target_sidebar = 250
+        target_detail = 480
+        self.ws.splitter.setSizes([target_sidebar, self.ws.width() - target_sidebar])
+        self.ws.content_splitter.setSizes(
+            [self.ws.width() - target_sidebar - target_detail, target_detail]
+        )
+        self.app.processEvents()
+        saved_sidebar = self.ws.splitter.sizes()[0]
+        saved_detail = self.ws.content_splitter.sizes()[1]
+        self.ws.close()
+
+        state = StateUtils.load_main_app_state()
+        self.assertEqual(state.get("workspace_splits"), f"{saved_sidebar}/{saved_detail}")
+
+        open_workspace(self.host, kind="profile", name="P")
+        reopened = self.host.workspace
+        assert isinstance(reopened, WorkspaceWindow)
+        self.ws = reopened
+        self.ws.show()
+        self.app.processEvents()
+        self.assertAlmostEqual(self.ws.splitter.sizes()[0], saved_sidebar, delta=4)
+        self.assertAlmostEqual(self.ws.content_splitter.sizes()[1], saved_detail, delta=4)
+
+        # 실행 세트 모드(상세 패널 숨김)에서 닫아도 직전 상세 패널 폭이 0으로 덮이지 않는다.
+        upsert_run_set("Raid", ["P"], Path("run_sets.json"))
+        self.ws.on_catalog_changed()
+        self.ws.model.open_run_set("Raid")
+        self.app.processEvents()
+        self.assertTrue(self.ws.detail.isHidden())
+        self.ws.close()
+
+        state_after_run_set = StateUtils.load_main_app_state()
+        self.assertEqual(
+            state_after_run_set.get("workspace_splits"),
+            f"{saved_sidebar}/{saved_detail}",
+        )
+
+        open_workspace(self.host, kind="run_set", name="Raid")
+        reopened = self.host.workspace
+        assert isinstance(reopened, WorkspaceWindow)
+        self.ws = reopened
+        self.ws.show()
+        self.app.processEvents()
+        self.ws.model.open_item("profile", "P")
+        self.app.processEvents()
+        self.assertFalse(self.ws.detail.isHidden())
+        self.assertAlmostEqual(self.ws.content_splitter.sizes()[1], saved_detail, delta=4)
+
+    def test_clamp_workspace_splits_and_invalid_state_restore(self) -> None:
+        sidebar, detail = clamp_workspace_splits(980, 50, 9999)
+        self.assertEqual(sidebar, SIDEBAR_MIN_WIDTH)
+        self.assertEqual(detail, 980 - SIDEBAR_MIN_WIDTH - CENTER_MIN_WIDTH)
+
+        sidebar, detail = clamp_workspace_splits(980, 9999, 100)
+        self.assertEqual(sidebar, 980 - CENTER_MIN_WIDTH - PANEL_MIN_WIDTH)
+        self.assertEqual(detail, PANEL_MIN_WIDTH)
+
+        self.ws.close()
+        StateUtils.save_main_app_state(workspace_splits="bad")
+        open_workspace(self.host, kind="profile", name="P")
+        reopened = self.host.workspace
+        assert isinstance(reopened, WorkspaceWindow)
+        self.ws = reopened
+        self.ws.show()
+        self.app.processEvents()
+        self.assertAlmostEqual(self.ws.splitter.sizes()[0], SIDEBAR_WIDTH, delta=4)
+        self.assertAlmostEqual(self.ws.content_splitter.sizes()[1], PANEL_WIDTH, delta=4)
+
+        self.ws.close()
+        StateUtils.save_main_app_state(
+            workspace_pos="100/100",
+            workspace_size="980/600",
+            workspace_splits="50/9999",
+        )
+        open_workspace(self.host, kind="profile", name="P")
+        reopened = self.host.workspace
+        assert isinstance(reopened, WorkspaceWindow)
+        self.ws = reopened
+        self.ws.show()
+        self.app.processEvents()
+        self.assertGreaterEqual(self.ws.splitter.sizes()[0], SIDEBAR_MIN_WIDTH)
+        self.assertGreaterEqual(self.ws.content_splitter.sizes()[0], CENTER_MIN_WIDTH - 4)
+        self.assertGreaterEqual(self.ws.content_splitter.sizes()[1], PANEL_MIN_WIDTH)
 
 
 if __name__ == "__main__":
