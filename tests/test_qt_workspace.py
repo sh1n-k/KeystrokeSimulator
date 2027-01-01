@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from PIL import Image
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QComboBox, QLabel, QSpinBox, QToolButton, QWidget
@@ -594,27 +594,25 @@ class TestEditing(WorkspaceWindowCase):
         self.ws.tree.select([loose])
         self.assertTrue(detail.gauge_box.isHidden())
         self.assertFalse(detail.gauge_cond_box.isHidden())
-        self.assertTrue(detail.gauge_cond_list.isHidden())
+        self.assertTrue(detail.gauge_cond_table.isHidden())
         detail._fill_gauge_condition_menu()
         (action,) = detail.gauge_cond_menu.actions()
         self.assertEqual(action.text(), "HP")
         action.trigger()
         self.assertEqual(loose.gauge_conditions, {"HP": GaugeCondition(max_cells=1)})
 
-        self.assertFalse(detail.gauge_cond_list.isHidden())
-        row = detail.gauge_cond_rows[0]
-        lo, hi = row.findChildren(QSpinBox)
+        table = detail.gauge_cond_table
+        self.assertFalse(table.isHidden())
+        lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
         self.assertEqual((lo.text(), hi.maximum()), ("—", 5))
         lo.setValue(3)  # 최소 3 > 최대 1: 거부하고 되돌린다
         self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=1))
         self.assertFalse(detail.lbl_gauge_cond_error.isHidden())
-        row = detail.gauge_cond_rows[0]
-        lo, hi = row.findChildren(QSpinBox)
+        lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
         hi.setValue(4)
         self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=4))
-        row = detail.gauge_cond_rows[0]
-        drop = row.findChild(QComboBox, "gauge_drop")
-        assert drop is not None
+        drop = table.cellWidget(0, 2)
+        assert isinstance(drop, QComboBox)
         drop.setCurrentIndex(1)
         drop.activated.emit(1)
         self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=4, drop=True))
@@ -622,8 +620,7 @@ class TestEditing(WorkspaceWindowCase):
         saved = next(e for e in self.saved() if e.event_name == "loose")
         self.assertEqual(saved.gauge_conditions, loose.gauge_conditions)
 
-        row = detail.gauge_cond_rows[0]
-        percent = row.findChild(QLabel, "gauge_percent")
+        percent = table.cellWidget(0, 1).findChild(QLabel, "gauge_percent")
         assert percent is not None
         self.assertEqual(percent.text(), "≤80%")
 
@@ -643,19 +640,17 @@ class TestEditing(WorkspaceWindowCase):
         # 파일을 직접 고쳐 범위를 넘은 값은 잘리지 않고 경고와 함께 보인다.
         hp.gauge_cells = 2
         self.ws.tree.select([loose])
-        row = detail.gauge_cond_rows[0]
-        lo, hi = row.findChildren(QSpinBox)
+        lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
         self.assertEqual(hi.value(), 2)
         hp.gauge_cells = 1
         self.ws.tree.select([hp])
         self.ws.tree.select([loose])
-        row = detail.gauge_cond_rows[0]
-        name_label = row.findChild(QLabel, "gauge_cond_name")
-        assert name_label is not None
-        self.assertEqual(name_label.text(), "HP ⚠")
+        item = table.item(0, 0)
+        assert item is not None
+        self.assertEqual(item.text(), "HP ⚠")
 
-        remove = row.findChild(QToolButton, "gauge_cond_remove")
-        assert remove is not None
+        remove = table.cellWidget(0, 3)
+        assert isinstance(remove, QToolButton)
         remove.click()
         self.assertEqual(loose.gauge_conditions, {})
 
@@ -887,7 +882,7 @@ class TestEditing(WorkspaceWindowCase):
         detail = self.ws.detail
         header = detail.cond_table.horizontalHeader()
         self.assertFalse(detail.cond_table.isHidden())
-        self.assertEqual([n for n, _ in self.condition_table()], ["S", "02 b", "01 a"])
+        self.assertEqual([n for n, _ in self.condition_table()], ["S", "01 a", "02 b"])
 
         detail._on_condition_header_clicked(0)  # name ascending
         self.assertEqual(
@@ -899,8 +894,8 @@ class TestEditing(WorkspaceWindowCase):
         self.assertEqual([n for n, _ in self.condition_table()], ["01 a", "02 b", "S"])
         detail._on_condition_header_clicked(1)  # state descending: off first
         self.assertEqual([n for n, _ in self.condition_table()], ["S", "01 a", "02 b"])
-        detail._on_condition_header_clicked(1)  # back to saved order
-        self.assertEqual([n for n, _ in self.condition_table()], ["S", "02 b", "01 a"])
+        detail._on_condition_header_clicked(1)  # back to list order
+        self.assertEqual([n for n, _ in self.condition_table()], ["S", "01 a", "02 b"])
         self.assertFalse(header.isSortIndicatorShown())
 
         detail.cond_table.cellWidget(0, 1).click()  # S: off → on
@@ -1157,11 +1152,10 @@ class TestRunSetsAndOptions(WorkspaceWindowCase):
         self.assertTrue(self.ws.detail.lbl_usages.isHidden())
         self.assertFalse(self.ws.detail.lbl_no_usage.isHidden())
 
-    def test_gauge_condition_row_shows_long_korean_name_above_controls(self) -> None:
+    def test_gauge_condition_table_shows_sorted_names_compactly(self) -> None:
         set_language("ko")
-        long_name = "상태 - 대상의 생명력 게이지"
-        self.ws.model.add_gauge(
-            long_name,
+        g_hp = self.ws.model.add_gauge(
+            "상태 - 내 체력",
             CaptureResult(
                 position=(100, 50),
                 capture_size=(5, 5),
@@ -1170,78 +1164,94 @@ class TestRunSetsAndOptions(WorkspaceWindowCase):
                 color=(200, 0, 0),
             ),
         )
-        loose = self.event("loose")
-        self.ws.model.add_gauge_condition(loose, long_name)
-        self.ws.show()
-        self.ws.tree.select([loose])
-        self.app.processEvents()
-        self.app.processEvents()
-
-        detail = self.ws.detail
-        self.assertFalse(detail.gauge_cond_list.isHidden())
-        row = detail.gauge_cond_rows[0]
-        name_label = row.findChild(QLabel, "gauge_cond_name")
-        drop = row.findChild(QComboBox, "gauge_drop")
-        remove = row.findChild(QToolButton, "gauge_cond_remove")
-        lo, _hi = row.findChildren(QSpinBox)
-        assert name_label is not None and drop is not None and remove is not None
-
-        self.assertEqual(name_label.text(), long_name)
-        self.assertGreaterEqual(row.height(), row.sizeHint().height())
-        self.assertLess(
-            name_label.mapTo(row, QPoint(0, 0)).y(),
-            lo.mapTo(row, QPoint(0, 0)).y(),
-        )
-        self.assertGreaterEqual(name_label.width(), name_label.fontMetrics().horizontalAdvance(long_name))
-        self.assertEqual(
-            [drop.itemText(i) for i in range(drop.count())],
-            ["급감 무관", "급감", "급감 아님"],
-        )
-
-        remove.click()
-        self.assertEqual(loose.gauge_conditions, {})
-        self.assertTrue(detail.gauge_cond_list.isHidden())
-
-    def test_gauge_condition_row_fits_english_worst_case_at_min_width(self) -> None:
-        set_language("en")
-        gauge = self.ws.model.add_gauge(
-            "Player mana",
+        g_mp = self.ws.model.add_gauge(
+            "상태 - 내 마나",
             CaptureResult(
                 position=(100, 50),
                 capture_size=(5, 5),
-                image=Image.new("RGB", (5, 5), (0, 120, 255)),
+                image=Image.new("RGB", (5, 5), (0, 0, 200)),
                 pixel=(0, 0),
-                color=(0, 120, 255),
+                color=(0, 0, 200),
             ),
         )
-        gauge.gauge_cells = 100
+        g_enemy = self.ws.model.add_gauge(
+            "상태 - 적 체력",
+            CaptureResult(
+                position=(100, 50),
+                capture_size=(5, 5),
+                image=Image.new("RGB", (5, 5), (200, 100, 0)),
+                pixel=(0, 0),
+                color=(200, 100, 0),
+            ),
+        )
+        # 상태 목록 순서: 내 체력(0) → 내 마나(1) → 적 체력(2) (이름순이면 내 마나가 먼저)
+        g_hp.priority, g_mp.priority, g_enemy.priority = 0, 1, 2
+        self.event("S").priority = 3
         loose = self.event("loose")
-        loose.gauge_conditions["Player mana"] = GaugeCondition(
-            min_cells=10, max_cells=100, drop=False
-        )
-        self.ws.resize(980, 640)
-        self.ws.splitter.setSizes([SIDEBAR_MIN_WIDTH, 980 - SIDEBAR_MIN_WIDTH])
-        self.ws.content_splitter.setSizes(
-            [980 - SIDEBAR_MIN_WIDTH - PANEL_MIN_WIDTH, PANEL_MIN_WIDTH]
-        )
+        other = self.event("01 a")
+        # 서로 다른 삽입 순서로 넣어도 모든 이벤트에서 상태 목록 순서로 통일된다.
+        loose.gauge_conditions["상태 - 적 체력"] = GaugeCondition(min_cells=1, max_cells=3)
+        loose.gauge_conditions["상태 - 내 마나"] = GaugeCondition(min_cells=2, max_cells=10)
+        loose.gauge_conditions["상태 - 내 체력"] = GaugeCondition(min_cells=1, max_cells=5)
+        other.gauge_conditions["상태 - 내 마나"] = GaugeCondition(min_cells=2, max_cells=10)
+        other.gauge_conditions["상태 - 내 체력"] = GaugeCondition(min_cells=1, max_cells=5)
+        other.gauge_conditions["상태 - 적 체력"] = GaugeCondition(min_cells=1, max_cells=3)
+
         self.ws.show()
+        self.ws.tree.set_events(self.ws.model.profile.event_list, toggle_enabled=False)
         self.ws.tree.select([loose])
         self.app.processEvents()
-        self.app.processEvents()
 
-        row = self.ws.detail.gauge_cond_rows[0]
-        drop = row.findChild(QComboBox, "gauge_drop")
-        assert drop is not None
+        table = self.ws.detail.gauge_cond_table
+        self.assertFalse(table.isHidden())
+        names_loose = [
+            table.item(r, 0).text() for r in range(table.rowCount()) if table.item(r, 0)
+        ]
+        self.assertEqual(names_loose, ["상태 - 내 체력", "상태 - 내 마나", "상태 - 적 체력"])
+        self.assertGreaterEqual(
+            table.columnWidth(0),
+            table.fontMetrics().horizontalAdvance("상태 - 내 체력"),
+        )
+        drop = table.cellWidget(0, 2)
+        assert isinstance(drop, QComboBox)
         self.assertEqual(
             [drop.itemText(i) for i in range(drop.count())],
-            ["Any drop", "Dropping", "No drop"],
+            ["무관", "급감", "급감 아님"],
         )
-        self.assertGreaterEqual(row.height(), row.sizeHint().height())
-        self.assertLessEqual(row.minimumSizeHint().width(), row.width())
-        self.assertLessEqual(
-            drop.mapTo(row, drop.rect().topRight()).x(),
-            row.rect().right(),
+
+        # 가운데 목록의 조건 요약 열도 같은 상태 목록 순서를 따른다.
+        idx = self.ws.tree.index_of(loose)
+        summary = self.ws.tree.store.itemFromIndex(idx.siblingAtColumn(2)).text()
+        self.assertLess(summary.index("상태 - 내 체력"), summary.index("상태 - 내 마나"))
+
+        # 상태 목록에서 게이지 순서를 바꾸면 상세 패널과 요약 열에 즉시 반영된다.
+        self.assertTrue(self.ws.model.move_event(g_enemy, g_hp))
+        self.app.processEvents()
+        names_after_move = [
+            table.item(r, 0).text() for r in range(table.rowCount()) if table.item(r, 0)
+        ]
+        self.assertEqual(
+            names_after_move, ["상태 - 적 체력", "상태 - 내 체력", "상태 - 내 마나"]
         )
+        idx_after = self.ws.tree.index_of(loose)
+        summary_after = self.ws.tree.store.itemFromIndex(
+            idx_after.siblingAtColumn(2)
+        ).text()
+        self.assertTrue(summary_after.startswith("상태 - 적 체력"))
+
+        self.ws.tree.select([other])
+        self.app.processEvents()
+        names_other = [
+            table.item(r, 0).text() for r in range(table.rowCount()) if table.item(r, 0)
+        ]
+        self.assertEqual(
+            names_other, ["상태 - 적 체력", "상태 - 내 체력", "상태 - 내 마나"]
+        )
+
+        remove = table.cellWidget(0, 3)
+        assert isinstance(remove, QToolButton)
+        remove.click()
+        self.assertNotIn("상태 - 적 체력", other.gauge_conditions)
 
     def test_workspace_splitter_widths_persist_and_survive_run_set(self) -> None:
         self.ws.show()

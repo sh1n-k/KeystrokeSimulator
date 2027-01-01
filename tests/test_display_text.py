@@ -20,6 +20,7 @@ from app.domain.display_text import (
     section_note,
     section_title,
     sorted_conditions,
+    sorted_gauge_conditions,
     usage_text,
 )
 from app.presenters.workspace_sidebar import sidebar_actions
@@ -146,6 +147,40 @@ class TestConditionSort(unittest.TestCase):
 
     def test_unsorted_keeps_saved_order(self):
         self.assertEqual(sorted_conditions(CONDS, None), list(CONDS.items()))
+
+    def test_order_map_sorts_conditions_gauges_and_row_detail(self):
+        order = {"상태 - 내 체력": 0, "상태 - 내 마나": 1, "상태 - 적 체력": 2}
+        conds = {"없는 B": True, "상태 - 적 체력": False, "없는 A": True, "상태 - 내 체력": True}
+        self.assertEqual(
+            [n for n, _ in sorted_conditions(conds, None, order=order)],
+            ["상태 - 내 체력", "상태 - 적 체력", "없는 A", "없는 B"],
+        )
+        gauges = {
+            "없는 10": GaugeCondition(max_cells=1),
+            "상태 - 내 마나": GaugeCondition(min_cells=2),
+            "없는 2": GaugeCondition(max_cells=1),
+            "상태 - 내 체력": GaugeCondition(max_cells=3),
+        }
+        self.assertEqual(
+            [n for n, _ in sorted_gauge_conditions(gauges, order=order)],
+            ["상태 - 내 체력", "상태 - 내 마나", "없는 2", "없는 10"],
+        )
+        act = rule(
+            "hit",
+            conditions={"상태 - 적 체력": False, "상태 - 내 체력": True},
+            gauge_conditions={
+                "상태 - 내 마나": GaugeCondition(min_cells=2),
+                "상태 - 내 체력": GaugeCondition(max_cells=3),
+            },
+        )
+        self.assertEqual(
+            row_detail(act, order=order),
+            "상태 - 내 체력 · !상태 - 적 체력 · 상태 - 내 체력 ≤3 · 상태 - 내 마나 ≥2"[:39] + "…",
+        )
+        self.assertEqual(
+            condition_summary(act, limit=200, order=order),
+            "상태 - 내 체력 · !상태 - 적 체력 · 상태 - 내 체력 ≤3 · 상태 - 내 마나 ≥2",
+        )
 
     def test_name_ascending_and_descending(self):
         names = [n for n, _ in sorted_conditions(CONDS, "name")]

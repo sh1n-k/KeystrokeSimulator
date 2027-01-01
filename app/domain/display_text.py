@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.domain.gauge import gauge_condition_text
-from app.domain.models import EventModel
+from app.domain.models import EventModel, GaugeCondition
 from app.domain.profile_events import (
     EventSection,
     event_has_screen,
@@ -37,13 +37,25 @@ def natural_key(text: str) -> tuple[tuple[tuple[int, int, str], ...], str]:
     return parts, text
 
 
+def _name_order_key(
+    name: str, order: Mapping[str, int]
+) -> tuple[int, int, tuple[tuple[tuple[int, int, str], ...], str]]:
+    """목록에 있는 이름은 목록 순서(0, index), 없는 깨진 참조는 맨 뒤 이름순(1, 0, natural_key)."""
+    index = order.get(name)
+    if index is not None:
+        return (0, index, ((), ""))
+    return (1, 0, natural_key(name))
+
+
 def sorted_conditions(
     conditions: Mapping[str, bool],
     column: ConditionSortColumn | None,
     descending: bool = False,
+    order: Mapping[str, int] | None = None,
 ) -> list[tuple[str, bool]]:
-    """조건 표의 행 순서. column이 None이면 저장된 순서 그대로다.
+    """조건 표의 행 순서.
 
+    column이 None이면 order가 있을 때 목록 순서를 따르고, 없으면 저장된 순서 그대로다.
     상태 정렬은 오름차순에서 켜짐이 먼저이고, 같은 상태끼리는 늘 이름 오름차순이다.
     """
     rows = list(conditions.items())
@@ -52,6 +64,21 @@ def sorted_conditions(
     elif column == "state":
         rows.sort(key=lambda row: natural_key(row[0]))
         rows.sort(key=lambda row: not row[1], reverse=descending)
+    elif order is not None:
+        rows.sort(key=lambda row: _name_order_key(row[0], order))
+    return rows
+
+
+def sorted_gauge_conditions(
+    gauge_conditions: Mapping[str, GaugeCondition],
+    order: Mapping[str, int] | None = None,
+) -> list[tuple[str, GaugeCondition]]:
+    """게이지 조건 행 순서. order가 있으면 목록 순서, 없으면 이름순."""
+    rows = list(gauge_conditions.items())
+    if order is not None:
+        rows.sort(key=lambda row: _name_order_key(row[0], order))
+    else:
+        rows.sort(key=lambda row: natural_key(row[0]))
     return rows
 
 
@@ -78,12 +105,20 @@ def section_note(section: EventSection) -> str:
     return txt("All matches run", "맞는 것 모두 실행")
 
 
-def condition_summary(event: EventModel, limit: int = COND_SUMMARY_CHARS) -> str:
+def condition_summary(
+    event: EventModel,
+    limit: int = COND_SUMMARY_CHARS,
+    order: Mapping[str, int] | None = None,
+) -> str:
     """조건 요약. 꺼짐이 필요한 조건은 앞에 !를 붙인다."""
-    parts = [name if state else f"!{name}" for name, state in event.conditions.items()]
-    parts.extend(
-        gauge_condition_text(name, cond) for name, cond in event.gauge_conditions.items()
+    cond_rows = sorted_conditions(event.conditions, None, order=order)
+    parts = [name if state else f"!{name}" for name, state in cond_rows]
+    gauge_rows = (
+        sorted_gauge_conditions(event.gauge_conditions, order=order)
+        if order is not None
+        else list(event.gauge_conditions.items())
     )
+    parts.extend(gauge_condition_text(name, cond) for name, cond in gauge_rows)
     text = " · ".join(parts)
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -145,11 +180,13 @@ def usage_text(user: EventModel, name: str) -> str:
     return f"{label} ({detail})" if detail else label
 
 
-def row_detail(event: EventModel) -> str:
+def row_detail(
+    event: EventModel, order: Mapping[str, int] | None = None
+) -> str:
     if event.is_gauge():
         return txt("{n} cells", "{n}칸", n=event.gauge_cells)
     if event.execute_action or event.is_derived_state():
-        return condition_summary(event)
+        return condition_summary(event, order=order)
     if event.latest_position is not None and event.clicked_position is not None:
         x = event.latest_position[0] + event.clicked_position[0]
         y = event.latest_position[1] + event.clicked_position[1]

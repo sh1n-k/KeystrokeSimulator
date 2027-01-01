@@ -8,7 +8,8 @@ from collections.abc import Callable, Sequence
 
 from loguru import logger
 
-from app.domain.display_text import natural_key
+from app.domain.display_text import natural_key, sorted_gauge_conditions
+from app.domain.profile_events import event_display_order
 from app.domain.gauge import (
     GAUGE_DROP_WINDOW_MAX_MS,
     GAUGE_DROP_WINDOW_MIN_MS,
@@ -209,9 +210,10 @@ class WorkspaceGauge(WorkspaceState):
     def gauge_condition_rows(
         self, event: EventModel
     ) -> list[tuple[str, GaugeCondition, int | None]]:
-        """(게이지 이름, 조건, 칸 수). 프로필에 없는 게이지는 칸 수가 None."""
+        """(게이지 이름, 조건, 칸 수)를 상태 목록 순서로 반환한다. 없는 게이지는 맨 뒤 이름순."""
+        order = event_display_order(self.profile.event_list)
         rows: list[tuple[str, GaugeCondition, int | None]] = []
-        for name, cond in event.gauge_conditions.items():
+        for name, cond in sorted_gauge_conditions(event.gauge_conditions, order=order):
             gauge = self._gauge_named(name)
             rows.append((name, cond, gauge.gauge_cells if gauge else None))
         return rows

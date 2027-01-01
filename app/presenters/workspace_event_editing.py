@@ -12,7 +12,11 @@ from app.domain.display_text import (
 )
 from app.domain.event_editing import apply_capture, clamp_region, clear_capture
 from app.domain.models import EventModel
-from app.domain.profile_events import events_using, rename_condition_references
+from app.domain.profile_events import (
+    event_display_order,
+    events_using,
+    rename_condition_references,
+)
 from app.domain.validation import (
     MAX_COOLDOWN_MS,
     condition_cycle_if_added,
@@ -184,7 +188,10 @@ class WorkspaceEventEditing(WorkspaceState):
 
     def condition_rows(self, event: EventModel) -> list[tuple[str, bool]]:
         return sorted_conditions(
-            event.conditions, self.condition_sort, self.condition_sort_descending
+            event.conditions,
+            self.condition_sort,
+            self.condition_sort_descending,
+            order=event_display_order(self.profile.event_list),
         )
 
     def usage_rows(self, event: EventModel) -> list[tuple[EventModel, str]]:

@@ -8,15 +8,19 @@ from PIL import Image
 from loguru import logger
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMenu,
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -68,15 +72,31 @@ class GaugeSectionMixin(DetailPanelBase):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(tokens.SPACE_1)
         layout.addWidget(section_label(txt("Gauge conditions", "게이지 조건")))
-        self.gauge_cond_list = QWidget()
-        self.gauge_cond_list.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum
+        table = QTableWidget(0, 4)
+        table.setHorizontalHeaderLabels(
+            [txt("Gauge", "게이지"), txt("Cells", "칸 범위"), txt("Drop", "급감"), ""]
         )
-        self._gauge_cond_layout = QVBoxLayout(self.gauge_cond_list)
-        self._gauge_cond_layout.setContentsMargins(0, 0, 0, 0)
-        self._gauge_cond_layout.setSpacing(tokens.SPACE_1)
-        self.gauge_cond_rows: list[QFrame] = []
-        layout.addWidget(self.gauge_cond_list)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
+        table.setWordWrap(False)
+        table.setTextElideMode(Qt.TextElideMode.ElideRight)
+        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        table.verticalHeader().hide()
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setDefaultAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        header.setHighlightSections(False)
+        self.gauge_cond_table = table
+        layout.addWidget(table)
         self.lbl_gauge_cond_hint = QLabel(
             txt(
                 "Cells: blank (—) means no limit. An unreadable gauge fails every condition.",
@@ -284,6 +304,7 @@ class GaugeSectionMixin(DetailPanelBase):
 
     def _refresh_gauge_conditions(self) -> None:
         event = self.current
+        table = self.gauge_cond_table
         rows = (
             self.model.gauge_condition_rows(event)
             if event is not None and not event.is_gauge()
@@ -295,15 +316,9 @@ class GaugeSectionMixin(DetailPanelBase):
         self.gauge_cond_box.setVisible(
             event is not None and not event.is_gauge() and has_gauges
         )
-        self.gauge_cond_rows.clear()
-        while self._gauge_cond_layout.count():
-            child = self._gauge_cond_layout.takeAt(0)
-            widget = child.widget() if child is not None else None
-            if widget is not None:
-                widget.hide()
-                widget.setParent(None)
-                widget.deleteLater()
-        for name, cond, cells in rows:
+        table.setRowCount(0)
+        table.setRowCount(len(rows))
+        for row, (name, cond, cells) in enumerate(rows):
             if cells is None:
                 problem = txt("Not a gauge in this profile", "이 프로필에 없는 게이지")
             elif max(cond.min_cells or 0, cond.max_cells or 0) > cells:
@@ -314,71 +329,29 @@ class GaugeSectionMixin(DetailPanelBase):
                 )
             else:
                 problem = ""
-            row = self._gauge_condition_row(name, cond, cells, problem)
-            self._gauge_cond_layout.addWidget(row)
-            self.gauge_cond_rows.append(row)
-        self._gauge_cond_layout.activate()
-        self.gauge_cond_list.updateGeometry()
-        self.gauge_cond_list.setVisible(bool(rows))
+            item = QTableWidgetItem(
+                f"{name} {tokens.STATUS_WARN_ICON}" if problem else name
+            )
+            item.setToolTip(problem or name)
+            table.setItem(row, 0, item)
+            table.setCellWidget(row, 1, self._gauge_range_widget(name, cond, cells))
+            table.setCellWidget(row, 2, self._gauge_drop_combo(name, cond))
+            remove = QToolButton()
+            remove.setObjectName("gauge_cond_remove")
+            remove.setText(tokens.ICON_REMOVE)
+            remove.setAutoRaise(True)
+            remove.setToolTip(txt("Delete", "삭제"))
+            remove.clicked.connect(
+                lambda _checked=False, n=name: self._remove_gauge_condition(n)
+            )
+            table.setCellWidget(row, 3, remove)
+        table.resizeRowsToContents()
+        header = table.horizontalHeader()
+        height = header.sizeHint().height() + 2 * table.frameWidth()
+        height += sum(table.rowHeight(r) for r in range(len(rows)))
+        table.setFixedHeight(height)
+        table.setVisible(bool(rows))
         self.lbl_gauge_cond_hint.setVisible(bool(rows))
-
-    def _gauge_condition_row(
-        self, name: str, cond: GaugeCondition, cells: int | None, problem: str
-    ) -> QFrame:
-        row = QFrame()
-        row.setObjectName("gauge_cond_row")
-        row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        row.setStyleSheet(
-            "QFrame#gauge_cond_row {"
-            " background: palette(base);"
-            " border: 1px solid rgba(128, 128, 128, 0.35);"
-            " border-radius: 6px;"
-            "}"
-        )
-        box = QVBoxLayout(row)
-        box.setContentsMargins(
-            tokens.SPACE_1 + 2,
-            tokens.SPACE_1 + 2,
-            tokens.SPACE_1 + 2,
-            tokens.SPACE_1 + 2,
-        )
-        box.setSpacing(tokens.SPACE_1)
-
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(tokens.SPACE_1)
-        lbl_name = QLabel(f"{name} {tokens.STATUS_WARN_ICON}" if problem else name)
-        lbl_name.setObjectName("gauge_cond_name")
-        lbl_name.setWordWrap(True)
-        lbl_name.setToolTip(problem or name)
-        name_font = lbl_name.font()
-        name_font.setBold(True)
-        lbl_name.setFont(name_font)
-        if problem:
-            lbl_name.setStyleSheet(f"color: {style.status_colors('warn')[1]};")
-        remove = QToolButton()
-        remove.setObjectName("gauge_cond_remove")
-        remove.setText(tokens.ICON_REMOVE)
-        remove.setAutoRaise(True)
-        remove.setToolTip(txt("Delete", "삭제"))
-        remove.clicked.connect(
-            lambda _checked=False, n=name: self._remove_gauge_condition(n)
-        )
-        top.addWidget(lbl_name, 1)
-        top.addWidget(remove, 0, Qt.AlignmentFlag.AlignTop)
-        box.addLayout(top)
-
-        bottom = QHBoxLayout()
-        bottom.setContentsMargins(0, 0, 0, 0)
-        bottom.setSpacing(tokens.SPACE_1)
-        lbl_cells = QLabel(txt("Cells", "칸"))
-        style.caption(lbl_cells)
-        bottom.addWidget(lbl_cells)
-        bottom.addWidget(self._gauge_range_widget(name, cond, cells))
-        bottom.addStretch(1)
-        bottom.addWidget(self._gauge_drop_combo(name, cond))
-        box.addLayout(bottom)
-        return row
 
     def _gauge_range_widget(
         self, name: str, cond: GaugeCondition, cells: int | None
@@ -427,7 +400,7 @@ class GaugeSectionMixin(DetailPanelBase):
         combo.setObjectName("gauge_drop")
         values: tuple[bool | None, ...] = (None, True, False)
         for label in (
-            txt("Any drop", "급감 무관"),
+            txt("Any", "무관"),
             txt("Dropping", "급감"),
             txt("No drop", "급감 아님"),
         ):

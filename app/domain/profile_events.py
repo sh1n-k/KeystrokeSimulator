@@ -167,6 +167,17 @@ def build_event_sections(events: Iterable[EventModel]) -> list[EventSection]:
     return sections
 
 
+def event_display_order(events: Iterable[EventModel]) -> dict[str, int]:
+    """트리 표시 순서(상태 → 동작·그룹 → 동작·그룹 없음)에서의 이름별 위치."""
+    order: dict[str, int] = {}
+    for section in build_event_sections(events):
+        for event in section.events:
+            name = event.event_name or ""
+            if name and name not in order:
+                order[name] = len(order)
+    return order
+
+
 def write_section_order(ordered: Iterable[EventModel]) -> bool:
     """목록 순서를 우선순위로 쓴다(묶음 안에서 0부터). 바뀐 값이 있으면 True."""
     changed = False

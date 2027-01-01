@@ -1259,6 +1259,66 @@ class TestGauge(ModelCase):
 
         self.assertEqual(model.gauge_condition_rows(potion), [("Gone", GaugeCondition(max_cells=3), None)])
 
+    def test_conditions_and_gauge_conditions_follow_list_order_and_update_on_reorder(self):
+        g_hp = gauge("상태 - 내 체력", priority=0)
+        g_mp = gauge("상태 - 내 마나", priority=1)
+        g_enemy = gauge("상태 - 적 체력", priority=2)
+        s_dist = signal("거리 - 5", priority=3)
+        s_cast = signal("상태 - 시전 중", priority=4)
+        a = rule(
+            "A",
+            conditions={"상태 - 시전 중": False, "거리 - 5": True},
+            gauge_conditions={
+                "없음 10": GaugeCondition(max_cells=1),
+                "상태 - 적 체력": GaugeCondition(max_cells=3),
+                "없음 2": GaugeCondition(max_cells=1),
+                "상태 - 내 마나": GaugeCondition(min_cells=2),
+                "상태 - 내 체력": GaugeCondition(max_cells=5),
+            },
+        )
+        b = rule(
+            "B",
+            conditions={"거리 - 5": True, "상태 - 시전 중": False},
+            gauge_conditions={
+                "상태 - 내 체력": GaugeCondition(max_cells=5),
+                "상태 - 내 마나": GaugeCondition(min_cells=2),
+                "상태 - 적 체력": GaugeCondition(max_cells=3),
+                "없음 2": GaugeCondition(max_cells=1),
+                "없음 10": GaugeCondition(max_cells=1),
+            },
+        )
+        model = self.make([g_hp, g_mp, g_enemy, s_dist, s_cast, a, b])
+        by_name = {e.event_name: e for e in model.profile.event_list}
+        g_hp, g_enemy = by_name["상태 - 내 체력"], by_name["상태 - 적 체력"]
+        a, b = by_name["A"], by_name["B"]
+
+        expected_gauges = [
+            "상태 - 내 체력",
+            "상태 - 내 마나",
+            "상태 - 적 체력",
+            "없음 2",
+            "없음 10",
+        ]
+        self.assertEqual([n for n, _, _ in model.gauge_condition_rows(a)], expected_gauges)
+        self.assertEqual([n for n, _, _ in model.gauge_condition_rows(b)], expected_gauges)
+        self.assertEqual([n for n, _ in model.condition_rows(a)], ["거리 - 5", "상태 - 시전 중"])
+        self.assertEqual([n for n, _ in model.condition_rows(b)], ["거리 - 5", "상태 - 시전 중"])
+
+        # 상태 목록에서 순서를 바꾸면 이미 설정된 이벤트의 표시 순서도 즉시 따라간다.
+        saved_keys_before = list(a.gauge_conditions.keys())
+        self.assertTrue(model.move_event(g_enemy, g_hp))
+        reordered_gauges = [
+            "상태 - 적 체력",
+            "상태 - 내 체력",
+            "상태 - 내 마나",
+            "없음 2",
+            "없음 10",
+        ]
+        self.assertEqual([n for n, _, _ in model.gauge_condition_rows(a)], reordered_gauges)
+        self.assertEqual([n for n, _, _ in model.gauge_condition_rows(b)], reordered_gauges)
+        # 저장된 dict 순서는 불필요하게 변경하지 않는다.
+        self.assertEqual(list(a.gauge_conditions.keys()), saved_keys_before)
+
     def test_cells_change_rescales_conditions_in_one_undo_step(self):
         model = self.make(
             [

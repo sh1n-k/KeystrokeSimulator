@@ -31,6 +31,7 @@ from app.domain.models import EventModel
 from app.domain.profile_events import (
     EventSection,
     build_event_sections,
+    event_display_order,
     event_matches_query,
     event_needs_attention,
     referenced_event_names,
@@ -156,6 +157,7 @@ class EventTree(QTreeView):
             self._by_id.clear()
             referenced = referenced_event_names(self.events)
             self.sections = build_event_sections(self.events)
+            order = event_display_order(self.events)
             muted = self.palette().color(QPalette.ColorRole.PlaceholderText)
             warn = QColor(style.status_colors("warn")[1])
             shown = 0
@@ -167,7 +169,9 @@ class EventTree(QTreeView):
                     continue
                 head = self._section_row(section, index)
                 for event in visible:
-                    head[0].appendRow(self._event_row(event, referenced, muted, warn))
+                    head[0].appendRow(
+                        self._event_row(event, referenced, order, muted, warn)
+                    )
                     shown += 1
                 self.store.appendRow(head)
             self.expandAll()
@@ -191,7 +195,12 @@ class EventTree(QTreeView):
         return cells
 
     def _event_row(
-        self, event: EventModel, referenced: set[str], muted: QColor, warn: QColor
+        self,
+        event: EventModel,
+        referenced: set[str],
+        order: dict[str, int],
+        muted: QColor,
+        warn: QColor,
     ) -> list[QStandardItem]:
         self._by_id[id(event)] = event
         badges = row_badges(
@@ -202,7 +211,7 @@ class EventTree(QTreeView):
         cells = [
             QStandardItem(f"{DRAG_HANDLE} {event.event_name or ''}"),
             QStandardItem(_key_cell_text(event)),
-            QStandardItem(row_detail(event)),
+            QStandardItem(row_detail(event, order=order)),
             QStandardItem(" · ".join(badges)),
         ]
         color: QColor | None = None
