@@ -457,7 +457,11 @@ class RunWindow(QMainWindow):
         self._update_gauges()
 
     def _update_gauges(self) -> None:
-        text = self.run.gauge_text if self.run.is_running else ""
+        if not self.run.is_running:
+            text = ""
+        else:
+            parts = [p for p in (self.run.gauge_text, self.run.hexparty_text) if p]
+            text = "\n".join(parts)
         self.lbl_gauges.setText(text)
         self.lbl_gauges.setVisible(bool(text))
 

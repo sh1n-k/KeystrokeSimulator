@@ -19,8 +19,19 @@ from app.domain.gauge import (
     gauge_start_position,
     gauge_value_from_states,
 )
+from app.domain.hexparty import (
+    HEXPARTY_DELTA_WINDOW_MAX_MS,
+    HEXPARTY_UNITS,
+    HexPartyAction,
+    HexPartyCondition,
+    HexPartySnapshot,
+    Position,
+    decode_hexparty_grid,
+    hexparty_capture_bounds,
+)
 from app.domain.models import EventModel, GaugeCondition, ModificationKeys, UserSettings
 from app.engine.cycle_decision import decide_cycle, event_execution_signature
+from app.engine.hexparty_probe import locate_hexparty_on_screen, probe_hexparty_at
 from app.engine.image_frame import ImageFrame, Pixel
 from app.engine.modification_keys import ModificationKeyHandler, normalize_key_name
 from app.engine.repeated_error_log import RepeatedErrorLog
@@ -78,10 +89,23 @@ class EventData(TypedDict):
     gauge_cells: NotRequired[int]
     gauge_window_s: NotRequired[float]
     gauge_drop_cells: NotRequired[int]
+    # HexParty 소스 및 조건/동적 대상 선택
+    hp_top_left: NotRequired[Position | None]
+    hp_bottom_right: NotRequired[Position | None]
+    hp_target_keys: NotRequired[dict[str, str]]
+    hp_target_delay_s: NotRequired[float]
+    hp_conds: NotRequired[list[HexPartyCondition]]
+    hp_action: NotRequired[HexPartyAction | None]
+    hp_unit_keys: NotRequired[dict[str, str]]
+    hp_selected_unit: NotRequired[str]
+    target_key: NotRequired[str | None]
+    target_delay_s: NotRequired[float]
 
 
 # 실행 창 표시용 게이지 값: (이벤트 이름, 칸 수 또는 None, 전체 칸 수)
 GaugeReading = tuple[str, int | None, int]
+# 실행 창 표시용 HexParty 값: (이벤트 이름, HexPartySnapshot)
+HexPartyReading = tuple[str, HexPartySnapshot]
 
 
 class CaptureGroup(TypedDict):
@@ -123,11 +147,14 @@ class KeystrokeProcessor:
         *,
         on_target_lost: Callable[[int], None] | None = None,
         on_gauge_values: Callable[[list[GaugeReading]], None] | None = None,
+        on_hexparty_values: Callable[[list[HexPartyReading]], None] | None = None,
         on_key_pressed: Callable[[str, str], None] | None = None,
     ) -> None:
         self.main_app = main_app
         # 게이지 값이 바뀔 때 이 스레드에서 부른다(받는 쪽이 메인 스레드로 넘긴다).
         self._on_gauge_values = on_gauge_values
+        # HexParty 상태가 바뀔 때 이 스레드에서 부른다.
+        self._on_hexparty_values = on_hexparty_values
         # 대상 프로세스가 종료됐을 때 이 스레드에서 부른다(받는 쪽이 메인 스레드로 넘긴다).
         self._on_target_lost = on_target_lost
         # 동작이 키를 눌렀을 때 (이벤트 이름, 키) 로 이 스레드에서 부른다(받는 쪽이 메인 스레드로 넘긴다).
@@ -166,6 +193,7 @@ class KeystrokeProcessor:
         # 동작 이름 → 다시 누를 수 있는 시각(time.monotonic). 실행 루프에서만 쓴다.
         self._cooldown_until: dict[str, float] = {}
         self._init_gauge_state()
+        self._init_hexparty_state()
 
         self.mod_handler = ModificationKeyHandler(
             self.key_codes,
@@ -281,8 +309,13 @@ class KeystrokeProcessor:
             if not e.use_event or not e.has_processor_inputs():
                 continue
 
+            if e.is_hexparty():
+                events_data.append(self._hexparty_event_data(e))
+                continue
+
             if e.is_screenless_input():
                 key = self._event_key(e)
+                hp_unit_keys = self._normalize_unit_keys(e)
                 events_data.append(
                     {
                         "name": e.event_name or "Unknown",
@@ -299,6 +332,9 @@ class KeystrokeProcessor:
                         "priority": e.priority,
                         "conds": e.conditions,
                         "gconds": e.gauge_conditions,
+                        "hp_conds": list(e.hexparty_conditions),
+                        "hp_action": e.hexparty_action,
+                        "hp_unit_keys": hp_unit_keys,
                         "runtime_toggle_member": bool(e.runtime_toggle_member),
                         "wait": bool(e.wait_action),
                         "region_w": 1,
@@ -340,6 +376,9 @@ class KeystrokeProcessor:
                 "priority": e.priority,
                 "conds": e.conditions,
                 "gconds": e.gauge_conditions,
+                "hp_conds": list(e.hexparty_conditions),
+                "hp_action": e.hexparty_action,
+                "hp_unit_keys": self._normalize_unit_keys(e),
                 "runtime_toggle_member": bool(e.runtime_toggle_member),
                 "wait": bool(e.wait_action),
                 "region_w": 1,
@@ -527,6 +566,195 @@ class KeystrokeProcessor:
         except Exception as exc:
             logger.debug(f"Gauge value callback failed: {exc}")
 
+    def _normalize_unit_keys(self, e: EventModel) -> dict[str, str]:
+        if e.hexparty_action is None:
+            return {}
+        out: dict[str, str] = {}
+        for unit, raw_key in e.hexparty_action.unit_key_map().items():
+            norm = normalize_key_name(self.key_codes, raw_key)
+            if norm is not None:
+                out[unit] = norm
+            elif raw_key.strip():
+                self._warn_unsupported_key(e.event_name or "Unknown", raw_key.strip())
+        return out
+
+    def _hexparty_event_data(self, e: EventModel) -> EventData:
+        top_left: Position | None = None
+        if e.latest_position is not None and e.clicked_position is not None:
+            top_left = (
+                e.latest_position[0] + e.clicked_position[0],
+                e.latest_position[1] + e.clicked_position[1],
+            )
+        bottom_right = e.hexparty_end_position
+        if top_left is not None and bottom_right is not None:
+            left, top, width, height = hexparty_capture_bounds(
+                top_left, bottom_right, include_power=True
+            )
+        else:
+            left, top, width, height = 0, 0, 1, 1
+        target_keys: dict[str, str] = {}
+        for unit, raw_key in (e.hexparty_target_keys or {}).items():
+            if unit not in HEXPARTY_UNITS or not raw_key:
+                continue
+            norm = normalize_key_name(self.key_codes, raw_key)
+            if norm is not None:
+                target_keys[unit] = norm
+        return {
+            "name": e.event_name or "Unknown",
+            "mode": "hexparty",
+            "invert": False,
+            "key": None,
+            "center_x": left,
+            "center_y": top,
+            "dur": None,
+            "rand": None,
+            "exec": False,
+            "group": None,
+            "priority": e.priority,
+            "conds": {},
+            "gconds": {},
+            "runtime_toggle_member": False,
+            "wait": False,
+            "region_w": width,
+            "region_h": height,
+            "rel_x": 0,
+            "rel_y": 0,
+            "hp_top_left": top_left,
+            "hp_bottom_right": bottom_right,
+            "hp_target_keys": target_keys,
+            "hp_target_delay_s": max(0, int(e.hexparty_target_delay_ms or 0)) / 1000.0,
+        }
+
+    # ------------------------------------------------------------------
+    # HexParty 상태. 캡처 그룹 평가 중에 모아 두고 사이클 완료 시 반영한다.
+    # ------------------------------------------------------------------
+
+    def _init_hexparty_state(self) -> None:
+        self.hexparty_snapshots: dict[str, HexPartySnapshot] = {}
+        self._hexparty_history: dict[str, dict[tuple[str, str], deque[tuple[float, int]]]] = {}
+        self._hexparty_pending: dict[str, HexPartySnapshot] = {}
+        self._hexparty_emitted: list[HexPartyReading] | None = None
+
+    def _ensure_hexparty_located(self) -> None:
+        """실행 시작 시 HexParty 좌표가 없거나 마커가 맞지 않으면 1회 전체 화면 자동 탐색."""
+        hp_events = [
+            evt for evt in self.event_data_list if evt.get("mode") == "hexparty"
+        ]
+        if not hp_events:
+            return
+        bounds = MonitorUtils.get_primary_size()
+        changed = False
+        cached_locate: tuple[Position, Position] | None = None
+        locate_attempted = False
+        for evt in hp_events:
+            tl = evt.get("hp_top_left")
+            br = evt.get("hp_bottom_right")
+            if tl is not None and br is not None:
+                check = probe_hexparty_at(tl, br, bounds, timeout_s=0.6)
+                if check.ok:
+                    continue
+            if not locate_attempted:
+                locate_attempted = True
+                res = locate_hexparty_on_screen(bounds, timeout_s=1.0)
+                if res.ok and res.top_left is not None and res.bottom_right is not None:
+                    cached_locate = (res.top_left, res.bottom_right)
+            if cached_locate is not None:
+                new_tl, new_br = cached_locate
+                left, top, width, height = hexparty_capture_bounds(
+                    new_tl, new_br, include_power=True
+                )
+                evt["hp_top_left"] = new_tl
+                evt["hp_bottom_right"] = new_br
+                evt["center_x"] = left
+                evt["center_y"] = top
+                evt["region_w"] = width
+                evt["region_h"] = height
+                changed = True
+                logger.info(
+                    f"HexParty '{evt['name']}' auto-located at {new_tl}..{new_br}"
+                )
+            else:
+                logger.warning(
+                    f"HexParty '{evt['name']}' sync marker not found at start"
+                )
+        if changed:
+            self.main_capture_groups = self._build_capture_groups(self.event_data_list)
+
+    def _read_hexparty(self, img: ImageFrame, evt: EventData) -> HexPartySnapshot:
+        tl = evt.get("hp_top_left")
+        br = evt.get("hp_bottom_right")
+        if tl is None or br is None:
+            return HexPartySnapshot(valid=False)
+        origin_x = evt["center_x"] - evt["rel_x"]
+        origin_y = evt["center_y"] - evt["rel_y"]
+        w, h = img.width, img.height
+
+        def sample(x: int, y: int) -> tuple[int, int, int] | None:
+            rx, ry = x - origin_x, y - origin_y
+            if not (0 <= rx < w and 0 <= ry < h):
+                return None
+            b, g, r = img.pixel_bgr(rx, ry)
+            return (r, g, b)
+
+        return decode_hexparty_grid(sample, tl, br)
+
+    def _commit_hexparty_readings(self, now: float) -> None:
+        if not hasattr(self, "_hexparty_pending"):
+            return
+        pending, self._hexparty_pending = self._hexparty_pending, {}
+        sources = {
+            evt["name"]: evt
+            for evt in self.event_data_list
+            if evt.get("mode") == "hexparty"
+        }
+        if not sources:
+            return
+        max_window_s = HEXPARTY_DELTA_WINDOW_MAX_MS / 1000.0
+        for name, snap in pending.items():
+            if name not in sources:
+                continue
+            self.hexparty_snapshots[name] = snap
+            if not snap.valid:
+                continue
+            src_hist = self._hexparty_history.setdefault(name, {})
+            for unit, reading in snap.units.items():
+                if reading.status in ("dead", "absent"):
+                    src_hist.pop((unit, "health"), None)
+                    src_hist.pop((unit, "power"), None)
+                    continue
+                if reading.status != "ok":
+                    continue
+                for metric, val in (
+                    ("health", reading.hp_pct),
+                    ("power", reading.mp_pct),
+                ):
+                    if val is None:
+                        continue
+                    hist = src_hist.setdefault((unit, metric), deque())
+                    hist.append((now, val))
+                    cutoff = now - max_window_s
+                    while hist and hist[0][0] < cutoff:
+                        hist.popleft()
+        self._emit_hexparty_values(sources)
+
+    def _emit_hexparty_values(self, sources: dict[str, EventData]) -> None:
+        if self._on_hexparty_values is None:
+            return
+        readings: list[HexPartyReading] = [
+            (
+                name,
+                self.hexparty_snapshots.get(name, HexPartySnapshot(valid=False)),
+            )
+            for name in sources
+        ]
+        if readings == self._hexparty_emitted:
+            return
+        self._hexparty_emitted = readings
+        try:
+            self._on_hexparty_values(readings)
+        except Exception as exc:
+            logger.debug(f"HexParty value callback failed: {exc}")
+
     def _run_loop(self) -> None:
         asyncio.set_event_loop(self.loop)
         try:
@@ -543,6 +771,7 @@ class KeystrokeProcessor:
         last_proc_check_time = 0
         is_proc_active_cached = True
         proc_check_interval = 0.3
+        self._ensure_hexparty_located()
         backend = open_screen_backend(self.main_capture_groups)
         self._screen_backend = backend
         mod_errors = RepeatedErrorLog("Modifier key handling failed")
@@ -674,6 +903,10 @@ class KeystrokeProcessor:
         for evt in sorted_events:
             if evt.get("screenless"):
                 continue
+            if evt.get("mode") == "hexparty" and (
+                evt.get("hp_top_left") is None or evt.get("hp_bottom_right") is None
+            ):
+                continue
             clamped = (
                 self._clamp_to_screen(self._build_capture_rect(evt), *bounds)
                 if bounds
@@ -790,12 +1023,14 @@ class KeystrokeProcessor:
         """캡처가 온전한 사이클의 매칭 상태. 한 그룹이라도 못 읽으면 None."""
         local_match_states: dict[str, bool] = {}
         self._gauge_pending = {}
+        self._hexparty_pending = {}
         frames = backend.grab(self.main_capture_groups)
         for group, img in zip(self.main_capture_groups, frames, strict=True):
             if img is None:
                 # 못 읽은 화면을 '불일치'로 단정하면 부정 조건(conds=False)이
                 # 참이 되어 screenless 이벤트의 키가 잘못 나간다.
                 self._gauge_pending = {}
+                self._hexparty_pending = {}
                 return None
             local_match_states.update(
                 self._evaluate_capture_group(img, group["events"])
@@ -812,15 +1047,21 @@ class KeystrokeProcessor:
                 self._gauge_pending[evt["name"]] = value
                 local_match_states[evt["name"]] = value is not None
                 continue
+            if evt.get("mode") == "hexparty":
+                snap = self._read_hexparty(img, evt)
+                self._hexparty_pending[evt["name"]] = snap
+                local_match_states[evt["name"]] = snap.valid
+                continue
             local_match_states[evt["name"]] = self._check_match(img, evt)
         return local_match_states
 
     async def _apply_local_match_states(
         self, local_match_states: dict[str, bool]
     ) -> None:
-        self._commit_gauge_readings(time.monotonic())
-        base_states, runtime_toggle_active = self._state_snapshot()
         now = time.monotonic()
+        self._commit_gauge_readings(now)
+        self._commit_hexparty_readings(now)
+        base_states, runtime_toggle_active = self._state_snapshot()
         cooling = {
             name for name, until in self._cooldown_until.items() if until > now
         }
@@ -832,6 +1073,9 @@ class KeystrokeProcessor:
             gauge_values=self.gauge_values,
             gauge_dropping=self.gauge_dropping,
             cooling=cooling,
+            hexparty_snapshots=getattr(self, "hexparty_snapshots", {}),
+            hexparty_histories=getattr(self, "_hexparty_history", {}),
+            now=now,
         )
 
         with self.state_lock:
@@ -850,7 +1094,7 @@ class KeystrokeProcessor:
     def _build_capture_rect(self, evt: EventData) -> Rect:
         """이벤트에 대한 캡처 영역 생성"""
         cx, cy = evt["center_x"], evt["center_y"]
-        if evt["mode"] == "gauge":
+        if evt["mode"] in ("gauge", "hexparty"):
             return {
                 "top": cy,
                 "left": cx,
@@ -1000,26 +1244,20 @@ class KeystrokeProcessor:
                 break
             await asyncio.sleep(min(check_interval, remaining))
 
-    async def _press_key_async(
-        self, evt: EventData, state_snapshot: dict[str, bool] | None = None
-    ) -> None:
-        """비동기 키 입력 실행 (메인 루프용)"""
-        if self.term_event.is_set():
-            return
-
-        key = evt["key"]
-        if not key:
-            if evt.get("wait"):
-                # 그룹 선택은 이미 끝났다. 아래 동작 대신 이번 루프를 비운다.
-                logger.debug(f"Wait Evt: '{evt['name']}' (no key pressed)")
-            return
+    async def _tap_single_key(
+        self,
+        key: str,
+        duration_s: float,
+        *,
+        emit_name: str | None = None,
+        emit_label: str | None = None,
+    ) -> bool:
         code = self.key_codes.get(key)
         if code is None:
-            return
-
+            return False
         with self.key_lock:
             if key in self.pressed_keys:
-                return
+                return False
             self.pressed_keys.add(key)
             self.pressed_key_codes[key] = code
 
@@ -1028,10 +1266,9 @@ class KeystrokeProcessor:
         try:
             self.sim.press(code)
             down = True
-            self._emit_key_pressed(evt["name"], key)
-            target_duration = self._calculate_press_duration(evt)
-            await self._wait_until_async(time.monotonic() + target_duration)
-            self._log_key_execution("Async", evt, target_duration, state_snapshot)
+            if emit_name is not None:
+                self._emit_key_pressed(emit_name, emit_label or key)
+            await self._wait_until_async(time.monotonic() + duration_s)
         finally:
             if down:
                 try:
@@ -1041,14 +1278,54 @@ class KeystrokeProcessor:
                     logger.warning(f"Key release failed for {key!r}: {exc}")
             with self.key_lock:
                 if release_failed:
-                    # Keep tracking so stop()/force-release can retry key-up.
                     self.pressed_keys.add(key)
                     self.pressed_key_codes[key] = code
                 else:
                     self.pressed_keys.discard(key)
                     self.pressed_key_codes.pop(key, None)
+        return down
+
+    async def _press_key_async(
+        self, evt: EventData, state_snapshot: dict[str, bool] | None = None
+    ) -> None:
+        """비동기 키 입력 실행 (메인 루프용). target_key가 있으면 2단계 원자 실행."""
+        if self.term_event.is_set():
+            return
+
+        key = evt["key"]
+        if not key:
+            if evt.get("wait"):
+                # 그룹 선택은 이미 끝났다. 아래 동작 대신 이번 루프를 비운다.
+                logger.debug(f"Wait Evt: '{evt['name']}' (no key pressed)")
+            return
+
+        target_key = evt.get("target_key")
+        target_duration = self._calculate_press_duration(evt)
+        if target_key:
+            t_dur = min(target_duration, 0.06)
+            t_down = await self._tap_single_key(target_key, t_dur)
+            if not t_down or self.term_event.is_set():
+                return
+            delay_s = max(0.0, float(evt.get("target_delay_s", 0.04)))
+            if delay_s > 0:
+                await self._wait_until_async(time.monotonic() + delay_s)
+            if self.term_event.is_set():
+                return
+            down = await self._tap_single_key(
+                key,
+                target_duration,
+                emit_name=evt["name"],
+                emit_label=f"{target_key} → {key}",
+            )
+        else:
+            down = await self._tap_single_key(
+                key, target_duration, emit_name=evt["name"], emit_label=key
+            )
+
+        if down:
+            self._log_key_execution("Async", evt, target_duration, state_snapshot)
             cooldown_s = evt.get("cooldown_s", 0.0)
-            if down and cooldown_s > 0:
+            if cooldown_s > 0:
                 self._start_cooldown(evt, cooldown_s)
 
     def _emit_key_pressed(self, name: str, key: str) -> None:

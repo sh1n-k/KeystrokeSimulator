@@ -70,6 +70,8 @@ class DetailPanelBase(QScrollArea):
     gauge_probe_done = Signal(object, object)
     # 마지막 칸·빈 칸 고르기용 정지 화면(작업 스레드 → 메인 스레드): ((게이지, 모드), 이미지|None)
     gauge_picker_ready = Signal(object, object)
+    # HexParty 자동 찾기 / 위치 확인 결과(작업 스레드 → 메인 스레드): ((이벤트, 모드), 결과)
+    hexparty_probe_done = Signal(object, object)
 
     model: WorkspaceModel
     running_getter: Callable[[], bool]
@@ -84,6 +86,8 @@ class DetailPanelBase(QScrollArea):
     entry_name: QLineEdit
     gauge_cond_box: QWidget
     gauge_box: QWidget
+    hexparty_box: QWidget
+    hexparty_fold_box: QWidget
     lbl_thumb: QLabel
     lbl_swatch: QLabel
     lbl_screen: QLabel

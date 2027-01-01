@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from app.domain.models import EventModel, ProfileModel
@@ -48,6 +48,21 @@ def namespace_event(
         for raw_key, cond in (event.gauge_conditions or {}).items()
         if (key := normalized_event_name(raw_key))
     }
+    cloned.hexparty_conditions = [
+        replace(cond, source=namespaced_token(profile_name, key))
+        for cond in (event.hexparty_conditions or [])
+        if (key := normalized_event_name(cond.source))
+    ]
+    if event.hexparty_action is not None:
+        key = normalized_event_name(event.hexparty_action.source)
+        cloned.hexparty_action = (
+            replace(
+                event.hexparty_action,
+                source=namespaced_token(profile_name, key),
+            )
+            if key
+            else None
+        )
     if not keep_runtime_toggle_member:
         # Stale members on toggle-disabled profiles must not join the session toggle.
         cloned.runtime_toggle_member = False

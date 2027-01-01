@@ -6,10 +6,16 @@ raw 매칭 상태와 상태 스냅숏을 넘기고, 결과로 유효 상태와 �
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from app.domain.gauge import gauge_condition_matches
+from app.domain.hexparty import (
+    HexPartySnapshot,
+    HistoryEntry,
+    evaluate_hexparty_action,
+    hexparty_condition_matches,
+)
 from app.engine.image_frame import pixel_from_object
 
 if TYPE_CHECKING:
@@ -31,6 +37,20 @@ def gauge_conditions_match(
     return True
 
 
+def hexparty_conditions_match(
+    evt: EventData,
+    hexparty_snapshots: Mapping[str, HexPartySnapshot],
+    hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]],
+    now: float,
+) -> bool:
+    for cond in evt.get("hp_conds") or ():
+        snap = hexparty_snapshots.get(cond.source)
+        hist = hexparty_histories.get(cond.source, {})
+        if not hexparty_condition_matches(cond, snap, hist, now):
+            return False
+    return True
+
+
 def resolve_effective_states(
     events: list[EventData],
     match_states: Mapping[str, bool],
@@ -39,6 +59,10 @@ def resolve_effective_states(
     runtime_toggle_active: bool,
     gauge_values: Mapping[str, int | None],
     gauge_dropping: Mapping[str, bool],
+    hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
+    hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
+    | None = None,
+    now: float = 0.0,
 ) -> dict[str, bool]:
     """
     조건 체인을 포함한 '실제 활성 상태' 계산.
@@ -50,6 +74,8 @@ def resolve_effective_states(
     events_by_name = {evt["name"]: evt for evt in events}
     resolved: dict[str, bool] = {}
     visiting: set[str] = set()
+    hp_snaps = hexparty_snapshots or {}
+    hp_hists = hexparty_histories or {}
 
     def resolve(name: str) -> bool:
         if name in resolved:
@@ -73,8 +99,8 @@ def resolve_effective_states(
         visiting.add(name)
         for cond_name, expected in evt["conds"].items():
             cond_evt = events_by_name.get(cond_name)
-            if cond_evt is not None and cond_evt.get("mode") == "gauge":
-                # 게이지는 게이지 조건으로만 판정한다. bool 조건으로 걸리면
+            if cond_evt is not None and cond_evt.get("mode") in ("gauge", "hexparty"):
+                # 게이지·HexParty는 전용 조건으로만 판정한다. bool 조건으로 걸리면
                 # '읽힘 여부'가 되어 !게이지가 못 읽을 때 참이 되므로 거짓으로 둔다.
                 visiting.discard(name)
                 resolved[name] = False
@@ -93,6 +119,20 @@ def resolve_effective_states(
         if not gauge_conditions_match(evt, gauge_values, gauge_dropping):
             resolved[name] = False
             return False
+        if not hexparty_conditions_match(evt, hp_snaps, hp_hists, now):
+            resolved[name] = False
+            return False
+        hp_action = evt.get("hp_action")
+        if hp_action is not None:
+            target_unit = evaluate_hexparty_action(
+                hp_action,
+                hp_snaps.get(hp_action.source),
+                hp_hists.get(hp_action.source, {}),
+                now,
+            )
+            if target_unit is None:
+                resolved[name] = False
+                return False
         resolved[name] = True
         return True
 
@@ -150,6 +190,8 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
     conds = evt.get("conds", {})
     cond_sig = tuple(sorted((str(k), bool(v)) for k, v in conds.items()))
     gauge_sig = tuple(sorted((evt.get("gconds") or {}).items()))
+    hp_cond_sig = tuple(evt.get("hp_conds") or ())
+    hp_action_sig = evt.get("hp_action")
 
     return (
         evt.get("center_x"),
@@ -157,6 +199,7 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
         match_sig,
         evt.get("invert", False),
         evt.get("key"),
+        evt.get("target_key"),
         evt.get("dur"),
         evt.get("rand"),
         evt.get("cooldown_s"),
@@ -164,6 +207,8 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
         evt.get("priority"),
         cond_sig,
         gauge_sig,
+        hp_cond_sig,
+        hp_action_sig,
     )
 
 
@@ -179,6 +224,45 @@ def dedupe_events_for_execution(events: list[EventData]) -> list[EventData]:
     return deduped
 
 
+def _resolve_dynamic_hexparty_key(
+    evt: EventData,
+    sources_by_name: Mapping[str, EventData],
+    hp_snaps: Mapping[str, HexPartySnapshot],
+    hp_hists: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]],
+    now: float,
+) -> EventData | None:
+    hp_action = evt.get("hp_action")
+    if hp_action is None:
+        return evt
+    unit = evaluate_hexparty_action(
+        hp_action,
+        hp_snaps.get(hp_action.source),
+        hp_hists.get(hp_action.source, {}),
+        now,
+    )
+    if unit is None:
+        return None
+    resolved_evt: EventData = dict(evt)  # type: ignore[assignment]
+    resolved_evt["hp_selected_unit"] = unit
+    if hp_action.binding_mode == "target_then_skill":
+        src = sources_by_name.get(hp_action.source)
+        target_keys = src.get("hp_target_keys", {}) if src is not None else {}
+        tkey = target_keys.get(unit)
+        if not tkey or not evt.get("key"):
+            return None
+        resolved_evt["target_key"] = tkey
+        resolved_evt["target_delay_s"] = (
+            src.get("hp_target_delay_s", 0.04) if src is not None else 0.04
+        )
+        return resolved_evt
+    unit_key_map = evt.get("hp_unit_keys") or {}
+    ukey = unit_key_map.get(unit)
+    if not ukey:
+        return None
+    resolved_evt["key"] = ukey
+    return resolved_evt
+
+
 def decide_cycle(
     events: list[EventData],
     capture_match_states: Mapping[str, bool],
@@ -188,6 +272,10 @@ def decide_cycle(
     gauge_values: Mapping[str, int | None],
     gauge_dropping: Mapping[str, bool],
     cooling: Collection[str] = frozenset(),
+    hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
+    hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
+    | None = None,
+    now: float = 0.0,
 ) -> tuple[dict[str, bool], list[EventData]]:
     """한 사이클의 (유효 상태, 키를 실행할 동작).
 
@@ -200,6 +288,8 @@ def decide_cycle(
     for evt in events:
         if evt.get("screenless"):
             match_states[evt["name"]] = True
+    hp_snaps = hexparty_snapshots or {}
+    hp_hists = hexparty_histories or {}
     states = resolve_effective_states(
         events,
         match_states,
@@ -207,10 +297,23 @@ def decide_cycle(
         runtime_toggle_active=runtime_toggle_active,
         gauge_values=gauge_values,
         gauge_dropping=gauge_dropping,
+        hexparty_snapshots=hp_snaps,
+        hexparty_histories=hp_hists,
+        now=now,
     )
-    executable = [
-        evt
-        for evt in events
-        if evt["exec"] and states.get(evt["name"], False) and evt["name"] not in cooling
-    ]
+    sources_by_name = {
+        evt["name"]: evt for evt in events if evt.get("mode") == "hexparty"
+    }
+    executable: list[EventData] = []
+    for evt in events:
+        if (
+            evt["exec"]
+            and states.get(evt["name"], False)
+            and evt["name"] not in cooling
+        ):
+            resolved_evt = _resolve_dynamic_hexparty_key(
+                evt, sources_by_name, hp_snaps, hp_hists, now
+            )
+            if resolved_evt is not None:
+                executable.append(resolved_evt)
     return states, dedupe_events_for_execution(select_by_group_priority(executable))

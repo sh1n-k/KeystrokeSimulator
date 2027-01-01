@@ -13,12 +13,36 @@ from app.utils.i18n import txt
 def event_issues(event: EventModel) -> list[str]:
     """실행되지 않는 이유. 비어 있으면 실행할 수 있다."""
     issues: list[str] = []
+    if event.is_hexparty():
+        return issues
     if event.is_gauge():
         return gauge_issues(event)
-    has_conditions = bool(event.conditions or event.gauge_conditions)
+    has_conditions = bool(
+        event.conditions
+        or event.gauge_conditions
+        or event.hexparty_conditions
+        or event.hexparty_action is not None
+    )
     if event.execute_action:
-        if not event.wait_action and not (event.key_to_enter or "").strip():
-            issues.append(txt("No input key: this action cannot run.", "키 없음: 이 동작은 실행되지 않습니다."))
+        if not event.wait_action:
+            if (
+                event.hexparty_action is not None
+                and event.hexparty_action.binding_mode == "unit_keys"
+            ):
+                if not event.hexparty_action.unit_key_map():
+                    issues.append(
+                        txt(
+                            "Set at least one unit key for HexParty action.",
+                            "HexParty 동작에 유닛 키를 하나 이상 지정하세요.",
+                        )
+                    )
+            elif not (event.key_to_enter or "").strip():
+                issues.append(
+                    txt(
+                        "No input key: this action cannot run.",
+                        "키 없음: 이 동작은 실행되지 않습니다.",
+                    )
+                )
         if not event_has_screen(event) and not has_conditions:
             issues.append(
                 txt(
@@ -108,7 +132,7 @@ def clear_capture(event: EventModel) -> None:
     event.clicked_position = None
     event.held_screenshot = None
     event.ref_pixel_value = None
-    if not event.is_gauge():
+    if not event.is_gauge() and not event.is_hexparty():
         event.match_mode = "pixel"
     event.invert_match = False
     event.region_size = None
