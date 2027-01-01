@@ -14,6 +14,7 @@ from app.presenters.workspace_catalog import WorkspaceCatalog
 from app.presenters.workspace_event_editing import WorkspaceEventEditing
 from app.presenters.workspace_events import WorkspaceEvents
 from app.presenters.workspace_gauge import WorkspaceGauge
+from app.presenters.workspace_glance import WorkspaceGlance
 from app.presenters.workspace_hexparty import WorkspaceHexParty
 
 
@@ -23,6 +24,7 @@ class WorkspaceModel(
     WorkspaceEventEditing,
     WorkspaceGauge,
     WorkspaceHexParty,
+    WorkspaceGlance,
 ):
-    """책임별 동작(카탈로그, 이벤트 목록, 단일 이벤트, 게이지)을 한 모델로 묶는다.
+    """책임별 동작(카탈로그, 이벤트 목록, 단일 이벤트, 게이지, 애드온 연동)을 한 모델로 묶는다.
     공통 상태·되돌리기·자동 저장은 `WorkspaceState`에 있다."""

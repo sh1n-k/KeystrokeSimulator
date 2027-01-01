@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
 from loguru import logger
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from app.domain.capture_geometry import CaptureResult
 from app.domain.models import EventModel, UserSettings
 from app.domain.profile_events import EventSection
+from app.engine.glance_probe import GlanceScanResult
 from app.presenters.workspace_model import WorkspaceModel
 from app.presenters.workspace_sidebar import ItemKind
 from app.presenters.workspace_state import WorkspaceError
@@ -40,6 +41,7 @@ from app.storage.app_state import StateUtils
 from app.storage.profile_display import QUICK_PROFILE_NAME
 from app.ui import tokens
 from app.ui import style
+from app.ui.glance_import_dialog import GlanceImportDialog
 from app.ui.workspace_detail import EventDetailPanel
 from app.ui.workspace_detail_base import PANEL_MIN_WIDTH, PANEL_WIDTH
 from app.ui.workspace_panels import (
@@ -60,6 +62,7 @@ STATUS_CLEAR_MS = 6000
 SIDEBAR_WIDTH = 210
 SIDEBAR_MIN_WIDTH = 170
 CENTER_MIN_WIDTH = 360
+SCAN_HIDE_DELAY_MS = 150
 
 
 def clamp_workspace_splits(
@@ -97,6 +100,8 @@ class WorkspaceHost(Protocol):
 
 
 class WorkspaceWindow(QMainWindow):
+    _glance_scan_ready = Signal(object)
+
     def __init__(self, host: WorkspaceHost, *, kind: str, name: str) -> None:
         # 부모 없이 띄운다: 실행 창 위에 붙어 있지 않고(topmost 아님) 따로 움직인다.
         super().__init__(None)
@@ -111,6 +116,9 @@ class WorkspaceWindow(QMainWindow):
         # 실행 중에 다른 항목을 열면 중지한 뒤 그 항목을 실행 대상으로 고른다.
         self._follow_after_run = False
         self._options_open = False
+        self._glance_scanning = False
+        self._hidden_for_glance_scan = False
+        self._glance_scan_ready.connect(self._on_glance_scan_done)
         self._sidebar_width = SIDEBAR_WIDTH
         self._detail_width = PANEL_WIDTH
         self.new_signal_hud: CaptureHud | None = None
@@ -221,22 +229,22 @@ class WorkspaceWindow(QMainWindow):
             )
         )
         self.btn_add_gauge.clicked.connect(self.add_gauge)
-        self.btn_add_hexparty = QPushButton("＋ HexParty")
-        self.btn_add_hexparty.setToolTip(
-            txt(
-                "Add a HexParty party HP/MP source (auto-locates on screen).",
-                "HexParty 파티 체력/자원 소스를 추가합니다(화면 자동 탐색 지원).",
-            )
-        )
-        self.btn_add_hexparty.clicked.connect(self.add_hexparty)
         self.btn_add_rule = QPushButton(txt("＋ Action", "＋ 동작"))
         self.btn_add_rule.clicked.connect(self.add_rule)
+        self.btn_addons = QPushButton(txt("Addons ▾", "애드온 ▾"))
+        self.btn_addons.setToolTip(
+            txt(
+                "WoW addon integrations (Glance gauge import, HexParty party source).",
+                "WoW 애드온 연동(Glance 게이지 가져오기, HexParty 파티 소스).",
+            )
+        )
+        self.btn_addons.clicked.connect(self._open_addons_menu)
         for button in (
             self.btn_sort,
             self.btn_add_signal,
             self.btn_add_gauge,
-            self.btn_add_hexparty,
             self.btn_add_rule,
+            self.btn_addons,
         ):
             button.setAutoDefault(False)
             toolbar.addWidget(button)
@@ -679,8 +687,114 @@ class WorkspaceWindow(QMainWindow):
         """게이지는 첫 칸 캡처로 만든다. 마지막 칸은 상세 패널에서 지정한다."""
         self._open_new_event_hud(self.model.next_gauge_name(), self.model.add_gauge)
 
+    def _open_addons_menu(self) -> None:
+        menu = QMenu(self)
+        act_glance = menu.addAction(
+            txt("Import Glance gauges… (/gl sync)", "Glance 게이지 가져오기… (/gl sync)")
+        )
+        act_glance.setEnabled(not self._glance_scanning)
+        act_glance.triggered.connect(self.import_glance)
+
+        menu.addSeparator()
+        existing_hp = next(
+            (e for e in self.model.profile.event_list if e.is_hexparty()), None
+        )
+        if existing_hp is not None:
+            hp_name = existing_hp.event_name or "HexParty"
+            act_go_hp = menu.addAction(
+                txt("Go to HexParty ({name})", "HexParty로 이동 ({name})", name=hp_name)
+            )
+            act_go_hp.triggered.connect(lambda: self._open_event(existing_hp))
+            act_add_hp = menu.addAction(
+                txt("Add another HexParty source", "HexParty 소스 새로 추가")
+            )
+            act_add_hp.triggered.connect(self.add_hexparty)
+        else:
+            act_add_hp = menu.addAction(
+                txt("Add HexParty party source", "HexParty 파티 소스 추가")
+            )
+            act_add_hp.triggered.connect(self.add_hexparty)
+
+        menu.exec(self.btn_addons.mapToGlobal(QPoint(0, self.btn_addons.height())))
+
     def add_hexparty(self) -> None:
         self.model.add_hexparty()
+
+    def import_glance(self) -> None:
+        """화면에서 Glance `/gl sync` 마커를 스캔해 게이지를 일괄 생성·갱신한다."""
+        if self._glance_scanning or self._closed:
+            return
+        self._glance_scanning = True
+        self.btn_addons.setEnabled(False)
+        self.on_status(
+            txt(
+                "Scanning screen for Glance /gl sync markers…",
+                "화면에서 Glance /gl sync 마커를 찾는 중…",
+            )
+        )
+        # 싱글 모니터에서 작업 공간 창이 WoW의 Glance 마커를 가리지 않도록 잠깐 숨긴다.
+        self._hidden_for_glance_scan = self.isVisible()
+        if self._hidden_for_glance_scan:
+            self.hide()
+            QTimer.singleShot(
+                SCAN_HIDE_DELAY_MS,
+                self,
+                lambda: self.model.scan_glance(self._glance_scan_ready.emit),
+            )
+        else:
+            self.model.scan_glance(self._glance_scan_ready.emit)
+
+    def _on_glance_scan_done(self, payload: object) -> None:
+        self._glance_scanning = False
+        if self._closed:
+            return
+        if self._hidden_for_glance_scan:
+            self._hidden_for_glance_scan = False
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        self.btn_addons.setEnabled(True)
+        result = payload if isinstance(payload, GlanceScanResult) else GlanceScanResult(error="capture")
+        if result.error == "capture":
+            self.show_error(
+                txt(
+                    "Could not capture the screen. Check screen recording permission.",
+                    "화면을 캡처할 수 없습니다. 화면 녹화 권한을 확인하세요.",
+                )
+            )
+            return
+        if not result.ok:
+            QMessageBox.information(
+                self,
+                txt("Import Glance Gauges", "Glance 게이지 가져오기"),
+                txt(
+                    "No Glance sync markers were found on screen.\n\n"
+                    "Enter /gl sync in WoW so the gauge markers appear, then try again.",
+                    "화면에서 Glance 동기화 마커를 찾지 못했습니다.\n\n"
+                    "게임에서 /gl sync 를 입력해 게이지 마커를 띄운 뒤 다시 시도하세요.",
+                ),
+            )
+            self.on_status("")
+            return
+
+        dlg = GlanceImportDialog(
+            result.items,
+            existing_gauges=self.model.existing_gauge_names(),
+            suggest_target=lambda item: self.model.suggest_glance_target_name(item.gauge),
+            parent=self,
+        )
+        accepted = dlg.exec() == GlanceImportDialog.DialogCode.Accepted
+        if dlg.rescan_requested:
+            self.import_glance()
+            return
+        if accepted:
+            plans = dlg.selected_plans()
+            if plans:
+                self.model.apply_glance_import(plans)
+            else:
+                self.on_status("")
+        else:
+            self.on_status("")
 
     def _open_new_event_hud(
         self, name: str, add: Callable[[str, CaptureResult, str], object]

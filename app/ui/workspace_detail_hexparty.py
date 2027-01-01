@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -469,9 +469,21 @@ class HexPartySectionMixin(DetailPanelBase):
             return
         self.lbl_hp_probe.setText(txt("Scanning screen…", "화면에서 HexParty 찾는 중…"))
         self.lbl_hp_probe.show()
-        self.model.locate_hexparty(
-            event, lambda res, e=event: self.hexparty_probe_done.emit((e, "locate"), res)
-        )
+
+        def _start() -> None:
+            self.model.locate_hexparty(
+                event,
+                lambda res: self.hexparty_probe_done.emit((event, "locate"), res),
+            )
+
+        window = self.window()
+        if window.isVisible():
+            self._hp_hidden_window: QWidget | None = window
+            window.hide()
+            QTimer.singleShot(150, self, _start)
+        else:
+            self._hp_hidden_window = None
+            _start()
 
     def _on_hp_probe(self) -> None:
         event = self.current
@@ -486,6 +498,12 @@ class HexPartySectionMixin(DetailPanelBase):
     def _show_hexparty_probe(
         self, payload: tuple[EventModel, str], result: HexPartyProbeResult
     ) -> None:
+        hidden = getattr(self, "_hp_hidden_window", None)
+        if hidden is not None:
+            self._hp_hidden_window = None
+            hidden.show()
+            hidden.raise_()
+            hidden.activateWindow()
         event, mode = payload
         if event is not self.current:
             return
