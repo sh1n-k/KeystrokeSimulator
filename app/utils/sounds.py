@@ -6,7 +6,7 @@ import base64
 import importlib
 import sys
 import threading
-import time
+import weakref
 from collections.abc import Generator
 from dataclasses import dataclass
 from typing import Any, TypeAlias, cast
@@ -73,7 +73,10 @@ class SoundPlayer:
         self._idle_generation: int = 0
         self._idle_stop_pending: bool = False
         self._idle_stop_thread: threading.Thread | None = None
+        self._idle_cancel_event: threading.Event | None = None
+        self._start_generation: int = 0
         self._starting: bool = False
+        self._atexit_cb: Any | None = None
         # Serialize native device start/stop/close across threads (never hold
         # self._lock while calling into miniaudio stop/close).
         self._device_io = threading.Lock()
@@ -81,7 +84,15 @@ class SoundPlayer:
             self.set_notification_pack(pack_id)
             self.set_runtime_toggle_pack(None)
             # Playback device starts on first play and stops when idle (no always-on audio thread).
-            atexit.register(self.close)
+            ref = weakref.ref(self)
+
+            def _close_on_exit() -> None:
+                player = ref()
+                if player is not None:
+                    player.close()
+
+            self._atexit_cb = _close_on_exit
+            atexit.register(_close_on_exit)
         except Exception as e:
             self._disable()
             logger.warning(f"Sound init error: {e}")
@@ -154,8 +165,10 @@ class SoundPlayer:
             if self._device is not None or self._starting:
                 return
             self._starting = True
+            start_gen = self._start_generation
         device: Any | None = None
         stream: Generator[bytes | SampleArray, int, None] | None = None
+        aborted_device: Any | None = None
         try:
             with self._device_io:
                 stream = self._mix_stream()
@@ -168,10 +181,15 @@ class SoundPlayer:
                 )
                 device = created
                 with self._lock:
-                    self._stream = stream
-                    self._device = created
-                    self._starting = False
-                created.start(stream)
+                    if start_gen != self._start_generation:
+                        self._starting = False
+                        aborted_device = created
+                    else:
+                        self._stream = stream
+                        self._device = created
+                        self._starting = False
+                if aborted_device is None:
+                    created.start(stream)
         except Exception:
             with self._lock:
                 self._stream = None
@@ -179,16 +197,27 @@ class SoundPlayer:
                 self._starting = False
             self._release_device(device)
             raise
+        if aborted_device is not None:
+            self._release_device(aborted_device)
 
     def close(self) -> None:
+        atexit_cb = self._atexit_cb
+        self._atexit_cb = None
+        if atexit_cb is not None:
+            atexit.unregister(atexit_cb)
         with self._lock:
             device = self._device
             self._device = None
             self._stream = None
             self._active_sounds.clear()
             self._idle_generation += 1
+            self._start_generation += 1
             self._idle_stop_pending = False
             self._starting = False
+            cancel = self._idle_cancel_event
+            self._idle_cancel_event = None
+        if cancel is not None:
+            cancel.set()
         self._release_device(device)
 
     def _disable(self) -> None:
@@ -211,7 +240,11 @@ class SoundPlayer:
             # Cancel any in-flight idle stop so a restart is not racing a close.
             self._idle_generation += 1
             self._idle_stop_pending = False
+            cancel = self._idle_cancel_event
+            self._idle_cancel_event = None
             needs_start = self._device is None and not self._starting
+        if cancel is not None:
+            cancel.set()
         if needs_start:
             try:
                 self._start_device()
@@ -227,20 +260,29 @@ class SoundPlayer:
 
     def _arm_idle_stop(self, generation: int) -> None:
         """Stop the device from a non-callback thread after the mix queue goes idle."""
+        cancel = threading.Event()
         thread = threading.Thread(
             target=self._run_idle_stop,
-            args=(generation,),
+            args=(generation, cancel),
             name="sound-idle-stop",
             daemon=True,
         )
         with self._lock:
+            prev_cancel = self._idle_cancel_event
+            self._idle_cancel_event = cancel
             self._idle_stop_thread = thread
+        if prev_cancel is not None:
+            prev_cancel.set()
         thread.start()
 
-    def _run_idle_stop(self, generation: int) -> None:
+    def _run_idle_stop(
+        self, generation: int, cancel: threading.Event | None = None
+    ) -> None:
         if _IDLE_CLOSE_DELAY_SEC > 0:
-            # New audio bumps the generation, so a play during the wait keeps the device.
-            time.sleep(_IDLE_CLOSE_DELAY_SEC)
+            # New audio or close() sets the event so waiting workers exit promptly.
+            wait_event = cancel if cancel is not None else threading.Event()
+            if wait_event.wait(_IDLE_CLOSE_DELAY_SEC):
+                return
         with self._lock:
             if generation != self._idle_generation:
                 return
@@ -251,6 +293,8 @@ class SoundPlayer:
             self._device = None
             self._stream = None
             self._idle_stop_pending = False
+            if self._idle_cancel_event is cancel:
+                self._idle_cancel_event = None
         # stop/close outside the lock and never from the audio callback thread.
         self._release_device(device)
 
@@ -262,6 +306,7 @@ class SoundPlayer:
             thread.join(timeout=timeout)
 
     def _mix_stream(self) -> Generator[bytes | SampleArray, int, None]:
+        silence_cache: dict[int, bytes] = {}
         required_frames = yield b""
         while True:
             sample_count = int(required_frames) * _CHANNELS
@@ -269,7 +314,21 @@ class SoundPlayer:
                 active_sounds = self._active_sounds
                 self._active_sounds = []
             if not active_sounds:
-                mixed = None
+                mixed: SampleArray | None = None
+            elif len(active_sounds) == 1:
+                sound = active_sounds[0]
+                samples = sound.samples
+                position = sound.position
+                end = min(position + sample_count, len(samples))
+                chunk = samples[position:end]
+                if len(chunk) < sample_count:
+                    chunk.extend([0] * (sample_count - len(chunk)))
+                mixed = chunk
+                if end < len(samples):
+                    sound.position = end
+                    with self._lock:
+                        if self._device is not None:
+                            self._active_sounds = [sound] + self._active_sounds
             else:
                 mixed = array.array("h", [0]) * sample_count
                 remaining: list[_ActiveSound] = []
@@ -308,7 +367,11 @@ class SoundPlayer:
                         schedule_generation = self._idle_generation
                 if schedule_generation is not None:
                     self._arm_idle_stop(schedule_generation)
-                required_frames = yield b"\x00" * (sample_count * _SAMPLE_WIDTH)
+                silence = silence_cache.get(sample_count)
+                if silence is None:
+                    silence = b"\x00" * (sample_count * _SAMPLE_WIDTH)
+                    silence_cache[sample_count] = silence
+                required_frames = yield silence
                 continue
             required_frames = yield mixed
 

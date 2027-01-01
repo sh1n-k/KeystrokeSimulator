@@ -296,6 +296,21 @@ class TestCapturerAttributes(unittest.TestCase):
         dead.close.assert_called()
         capturer.screenshot_callback.assert_called_once()
 
+    def test_stop_event_prevents_old_thread_revival_on_restart(self):
+        from threading import Event
+
+        capturer = self._make_capturer()
+        capturer.current_position = (10, 10)
+        capturer.capturing.set()
+        old_stop = Event()
+        old_stop.set()
+        backend = MagicMock()
+        backend.is_dead.return_value = False
+        with patch("app.engine.capturer.open_screen_backend", return_value=backend):
+            capturer.capture_screenshot(stop_event=old_stop)
+        backend.grab.assert_not_called()
+        backend.close.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

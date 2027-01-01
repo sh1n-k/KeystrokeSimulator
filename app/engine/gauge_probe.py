@@ -7,20 +7,15 @@
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
-from loguru import logger
 from PIL import Image
 
 from app.domain.gauge import CellState, classify_cell, gauge_value_from_states
 from app.domain.models import Position
 from app.engine.screen_backend import ScreenBackend, open_screen_backend
-
-if TYPE_CHECKING:
-    from app.engine.image_frame import ImageFrame
+from app.engine.screen_probe import clamp_rect_to_bounds, grab_rect
 
 # 측정점 둘레 여백(px). 칸 모양이 보이도록 조금 넓게 찍는다.
 PROBE_PADDING = 12
@@ -56,40 +51,7 @@ def probe_rect(points: Sequence[Position], bounds: Position | None) -> dict[str,
     top = min(y for _, y in points) - PROBE_PADDING
     right = max(x for x, _ in points) + PROBE_PADDING + 1
     bottom = max(y for _, y in points) + PROBE_PADDING + 1
-    if bounds is not None:
-        # SCStream은 화면 밖 영역을 거부한다(processor와 같은 처리).
-        left, top = max(0, left), max(0, top)
-        right, bottom = min(bounds[0], right), min(bounds[1], bottom)
-    if right - left < 1 or bottom - top < 1:
-        return None
-    return {"left": left, "top": top, "width": right - left, "height": bottom - top}
-
-
-def grab_rect(
-    rect: dict[str, int],
-    *,
-    timeout_s: float = 2.0,
-    opener: Callable[[list[dict[str, object]]], ScreenBackend] = open_screen_backend,
-) -> ImageFrame | None:
-    """`rect`(캡처 좌표)를 실행과 같은 화면 백엔드로 한 번 찍는다. 실패하면 None."""
-    group: dict[str, object] = {"rect": rect, "events": []}
-    try:
-        backend = opener([group])
-    except Exception as exc:
-        logger.warning(f"Screen grab could not open the screen: {exc}")
-        return None
-    try:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            frames = backend.grab([group])
-            if frames and frames[0] is not None:
-                return frames[0]
-            time.sleep(0.05)
-    except Exception as exc:
-        logger.warning(f"Screen grab could not read the screen: {exc}")
-    finally:
-        backend.close()
-    return None
+    return clamp_rect_to_bounds(left, top, right, bottom, bounds)
 
 
 def run_gauge_probe(

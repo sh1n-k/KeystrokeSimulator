@@ -1447,5 +1447,72 @@ class TestGauge(ModelCase):
         self.assertTrue(hp.is_gauge())
         self.assertEqual(model.apply_target(hp), 0)
 
+
+class TestAuditWorkspaceRegressions(ModelCase):
+    def test_hexparty_guards_across_bulk_cycle_and_gauge_conditions(self):
+        hp = EventModel(event_name="HPGrid", execute_action=False, match_mode="hexparty")
+        g = gauge()
+        a = rule("A")
+        model = self.make([hp, g, a])
+        hp, _g, a = model.profile.event_list
+
+        model.bulk("toggle", True, [hp, a])
+        self.assertFalse(hp.runtime_toggle_member)
+        self.assertTrue(a.runtime_toggle_member)
+
+        self.assertNotIn("HPGrid", model.bulk_condition_candidates([a]))
+        model.bulk_set_condition("HPGrid", True, [a])
+        self.assertNotIn("HPGrid", a.conditions)
+        model.bulk_set_condition("A", True, [hp])
+        self.assertEqual(hp.conditions, {})
+
+        model.cycle_condition(hp, "A")
+        self.assertEqual(hp.conditions, {})
+        model.cycle_condition(a, "HPGrid")
+        self.assertNotIn("HPGrid", a.conditions)
+
+        self.assertEqual(model.gauge_condition_candidates(hp), [])
+        model.add_gauge_condition(hp, "HP")
+        self.assertEqual(hp.gauge_conditions, {})
+
+    def test_set_gauge_drop_clamps_to_gauge_cells(self):
+        g = gauge(cells=5)
+        model = self.make([g])
+        g = model.profile.event_list[0]
+        model.set_gauge_drop(g, 1000, 10)
+        self.assertEqual(g.gauge_drop_cells, 5)
+
+    def test_glance_update_clears_stale_held_screenshot(self):
+        from app.domain.glance import DetectedGlanceGauge
+        from app.presenters.workspace_glance import GlanceImportPlan
+
+        g = gauge("Mana", cells=5, held_screenshot=Image.new("RGB", (10, 10), (1, 2, 3)))
+        model = self.make([g])
+        g = model.profile.event_list[0]
+        self.assertIsNotNone(g.held_screenshot)
+        det = DetectedGlanceGauge(
+            sync_id=1,
+            row_key="row1",
+            default_name="Mana",
+            row_rect=(10, 20, 100, 10),
+            start_position=(10, 25),
+            end_position=(100, 25),
+            cells=5,
+            fill_rgb=(0, 100, 255),
+            empty_rgb=(30, 30, 30),
+            verified=True,
+        )
+        model.apply_glance_import([GlanceImportPlan(detected=det, target_name="Mana")])
+        self.assertIsNone(g.held_screenshot)
+
+    def test_case_only_profile_rename_succeeds(self):
+        save_profile(self.profiles_dir, ProfileModel(name="hero", event_list=[]), name="hero")
+        model = self.make([], name="hero")
+        model.set_profile_name("Hero")
+        self.assertTrue(model.flush())
+        self.assertEqual(model.prof_name, "Hero")
+        self.assertEqual(load_profile(self.profiles_dir, "Hero", migrate=False).name, "Hero")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

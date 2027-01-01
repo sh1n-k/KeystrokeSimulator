@@ -30,7 +30,7 @@ def render_magnifier(
         min(image.height, top + MAGNIFIER_SPAN),
     )
     if clip[0] < clip[2] and clip[1] < clip[3]:
-        src.paste(image.convert("RGB").crop(clip), (clip[0] - left, clip[1] - top))
+        src.paste(image.crop(clip).convert("RGB"), (clip[0] - left, clip[1] - top))
     size = MAGNIFIER_SPAN * MAGNIFIER_ZOOM
     zoomed = cast(
         Image.Image, cast(Any, src).resize((size, size), Image.Resampling.NEAREST)

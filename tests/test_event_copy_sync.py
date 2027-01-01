@@ -3,6 +3,7 @@ import unittest
 
 from PIL import Image
 
+from app.domain.hexparty import HexPartyAction, HexPartyCondition
 from app.domain.models import EventModel, GaugeCondition
 from app.domain.profile_events import clone_event
 
@@ -32,12 +33,20 @@ class TestEventCopySync(unittest.TestCase):
         evt.use_event = False
         evt.runtime_toggle_member = True
         evt.wait_action = True
+        evt.cooldown_ms = 1500
         evt.gauge_end_position = (300, 200)
         evt.gauge_empty_value = (60, 60, 60)
         evt.gauge_cells = 7
         evt.gauge_drop_window_ms = 800
         evt.gauge_drop_cells = 2
         evt.gauge_conditions = {"HP": GaugeCondition(min_cells=1, max_cells=3, drop=True)}
+        evt.hexparty_end_position = (180, 120)
+        evt.hexparty_target_keys = {"player": "F1", "party1": "F2"}
+        evt.hexparty_target_delay_ms = 55
+        evt.hexparty_conditions = [HexPartyCondition(source="HPGrid", max_pct=70)]
+        evt.hexparty_action = HexPartyAction(
+            source="HPGrid", max_pct=80, unit_cooldown_ms=1200
+        )
         return evt
 
     def test_field_coverage(self):
@@ -80,6 +89,14 @@ class TestEventCopySync(unittest.TestCase):
         copied = clone_event(evt)
         evt.gauge_conditions["MP"] = GaugeCondition(max_cells=1)
         self.assertNotIn("MP", copied.gauge_conditions)
+
+    def test_deep_copy_hexparty_payloads(self):
+        evt = self._make_full_event()
+        copied = clone_event(evt)
+        evt.hexparty_target_keys["party2"] = "F3"
+        evt.hexparty_conditions.append(HexPartyCondition(source="HPGrid", max_pct=40))
+        self.assertNotIn("party2", copied.hexparty_target_keys)
+        self.assertEqual(len(copied.hexparty_conditions), 1)
 
     def test_use_event_copied(self):
         """__init__ 후 설정되는 use_event 필드도 복사됨"""

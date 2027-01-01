@@ -1011,5 +1011,43 @@ class TestMssAdaptiveGrab(unittest.TestCase):
         fake_sct.grab.assert_called_once()
 
 
+class TestAuditBackendRegressions(unittest.TestCase):
+    def test_close_rejects_late_hold_buffer_and_marks_dead(self):
+        _patch_quartz(self)
+        backend = MacStreamBackend({"left": 0, "top": 0, "width": 2, "height": 2})
+        backend.close()
+        self.assertTrue(backend.is_dead())
+        backend.hold_buffer(object())
+        self.assertIsNone(backend.buffer)
+
+    def test_wait_shareable_reports_error_key_even_when_content_none(self):
+        class _FakeSck:
+            class SCShareableContent:
+                @staticmethod
+                def getShareableContentWithCompletionHandler_(cb):
+                    cb(None, "permission denied")
+
+        with (
+            patch("app.engine.screen_backend._framework", return_value=_FakeSck),
+            patch("app.engine.screen_backend._pump"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "permission denied"):
+                sb._wait_shareable(0.5)
+
+    def test_grab_rect_exits_early_for_dead_backend(self):
+        from app.engine.screen_probe import grab_rect
+
+        dead = MagicMock()
+        dead.is_dead.return_value = True
+        result = grab_rect(
+            {"left": 0, "top": 0, "width": 2, "height": 2},
+            timeout_s=2.0,
+            opener=lambda _groups: dead,
+        )
+        self.assertIsNone(result)
+        dead.grab.assert_not_called()
+        dead.close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

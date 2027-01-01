@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from app.domain.gauge import gauge_condition_matches
 from app.domain.hexparty import (
+    HEXPARTY_UNITS,
     HexPartySnapshot,
     HistoryEntry,
     evaluate_hexparty_action,
@@ -51,7 +52,24 @@ def hexparty_conditions_match(
     return True
 
 
-def resolve_effective_states(
+def _unmapped_hexparty_units(
+    evt: EventData, sources_by_name: Mapping[str, EventData]
+) -> frozenset[str]:
+    """키 매핑이 없어 실행할 수 없는 HexParty 유닛 집합."""
+    hp_action = evt.get("hp_action")
+    if hp_action is None:
+        return frozenset()
+    if hp_action.binding_mode == "target_then_skill":
+        if not evt.get("key"):
+            return frozenset(HEXPARTY_UNITS)
+        src = sources_by_name.get(hp_action.source)
+        target_keys = src.get("hp_target_keys", {}) if src is not None else {}
+        return frozenset(u for u in HEXPARTY_UNITS if not target_keys.get(u))
+    unit_key_map = evt.get("hp_unit_keys") or {}
+    return frozenset(u for u in HEXPARTY_UNITS if not unit_key_map.get(u))
+
+
+def _resolve_effective_states_impl(
     events: list[EventData],
     match_states: Mapping[str, bool],
     base_states: Mapping[str, bool],
@@ -64,15 +82,12 @@ def resolve_effective_states(
     | None = None,
     hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
     now: float = 0.0,
+    selected_units_out: dict[str, str] | None = None,
 ) -> dict[str, bool]:
-    """
-    조건 체인을 포함한 '실제 활성 상태' 계산.
-    - raw match가 False면 비활성
-    - raw match가 True여도 조건 불일치면 비활성
-    - 같은 루프 내 이벤트 조건은 재귀적으로 해석(엄격 체인)
-    - 이번 이벤트 목록에 없는 조건 이름은 base_states(이전 상태)로 판정
-    """
     events_by_name = {evt["name"]: evt for evt in events}
+    sources_by_name = {
+        evt["name"]: evt for evt in events if evt.get("mode") == "hexparty"
+    }
     resolved: dict[str, bool] = {}
     visiting: set[str] = set()
     hp_snaps = hexparty_snapshots or {}
@@ -126,16 +141,21 @@ def resolve_effective_states(
             return False
         hp_action = evt.get("hp_action")
         if hp_action is not None:
+            blocked = set(hp_unit_cool.get(name, ())) | _unmapped_hexparty_units(
+                evt, sources_by_name
+            )
             target_unit = evaluate_hexparty_action(
                 hp_action,
                 hp_snaps.get(hp_action.source),
                 hp_hists.get(hp_action.source, {}),
                 now,
-                blocked_units=hp_unit_cool.get(name, ()),
+                blocked_units=blocked,
             )
             if target_unit is None:
                 resolved[name] = False
                 return False
+            if selected_units_out is not None:
+                selected_units_out[name] = target_unit
         resolved[name] = True
         return True
 
@@ -143,6 +163,41 @@ def resolve_effective_states(
         resolve(evt_name)
 
     return resolved
+
+
+def resolve_effective_states(
+    events: list[EventData],
+    match_states: Mapping[str, bool],
+    base_states: Mapping[str, bool],
+    *,
+    runtime_toggle_active: bool,
+    gauge_values: Mapping[str, int | None],
+    gauge_dropping: Mapping[str, bool],
+    hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
+    hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
+    | None = None,
+    hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
+    now: float = 0.0,
+) -> dict[str, bool]:
+    """
+    조건 체인을 포함한 '실제 활성 상태' 계산.
+    - raw match가 False면 비활성
+    - raw match가 True여도 조건 불일치면 비활성
+    - 같은 루프 내 이벤트 조건은 재귀적으로 해석(엄격 체인)
+    - 이번 이벤트 목록에 없는 조건 이름은 base_states(이전 상태)로 판정
+    """
+    return _resolve_effective_states_impl(
+        events,
+        match_states,
+        base_states,
+        runtime_toggle_active=runtime_toggle_active,
+        gauge_values=gauge_values,
+        gauge_dropping=gauge_dropping,
+        hexparty_snapshots=hexparty_snapshots,
+        hexparty_histories=hexparty_histories,
+        hexparty_unit_cooling=hexparty_unit_cooling,
+        now=now,
+    )
 
 
 def select_by_group_priority(events: list[EventData]) -> list[EventData]:
@@ -195,6 +250,7 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
     gauge_sig = tuple(sorted((evt.get("gconds") or {}).items()))
     hp_cond_sig = tuple(evt.get("hp_conds") or ())
     hp_action_sig = evt.get("hp_action")
+    hp_unit_keys_sig = tuple(sorted((evt.get("hp_unit_keys") or {}).items()))
 
     return (
         evt.get("center_x"),
@@ -212,6 +268,7 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
         gauge_sig,
         hp_cond_sig,
         hp_action_sig,
+        hp_unit_keys_sig,
     )
 
 
@@ -235,17 +292,21 @@ def _resolve_dynamic_hexparty_key(
     now: float,
     *,
     blocked_units: Collection[str] = (),
+    preselected_unit: str | None = None,
 ) -> EventData | None:
     hp_action = evt.get("hp_action")
     if hp_action is None:
         return evt
-    unit = evaluate_hexparty_action(
-        hp_action,
-        hp_snaps.get(hp_action.source),
-        hp_hists.get(hp_action.source, {}),
-        now,
-        blocked_units=blocked_units,
-    )
+    unit = preselected_unit
+    if unit is None:
+        blocked = set(blocked_units) | _unmapped_hexparty_units(evt, sources_by_name)
+        unit = evaluate_hexparty_action(
+            hp_action,
+            hp_snaps.get(hp_action.source),
+            hp_hists.get(hp_action.source, {}),
+            now,
+            blocked_units=blocked,
+        )
     if unit is None:
         return None
     resolved_evt: EventData = dict(evt)  # type: ignore[assignment]
@@ -298,7 +359,8 @@ def decide_cycle(
     hp_snaps = hexparty_snapshots or {}
     hp_hists = hexparty_histories or {}
     hp_unit_cool = hexparty_unit_cooling or {}
-    states = resolve_effective_states(
+    selected_units: dict[str, str] = {}
+    states = _resolve_effective_states_impl(
         events,
         match_states,
         base_states,
@@ -309,6 +371,7 @@ def decide_cycle(
         hexparty_histories=hp_hists,
         hexparty_unit_cooling=hp_unit_cool,
         now=now,
+        selected_units_out=selected_units,
     )
     sources_by_name = {
         evt["name"]: evt for evt in events if evt.get("mode") == "hexparty"
@@ -327,6 +390,7 @@ def decide_cycle(
                 hp_hists,
                 now,
                 blocked_units=hp_unit_cool.get(evt["name"], ()),
+                preselected_unit=selected_units.get(evt["name"]),
             )
             if resolved_evt is not None:
                 executable.append(resolved_evt)

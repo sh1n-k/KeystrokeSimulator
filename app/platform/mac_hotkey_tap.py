@@ -120,6 +120,9 @@ class MacHotkeyTapListener:
         self._chord_was_down = False
         # 가로챈 조합 수정키(키 코드). 뗌도 같이 가로챈다.
         self._swallowed_chord_keys: set[int] = set()
+        # 단일 수정키 트리거 상태와 가로챈 키 코드.
+        self._mod_was_down: dict[Action, bool] = {}
+        self._swallowed_mod_keys: set[int] = set()
         # 누름을 가로챈 키·버튼. 뗌도 같이 가로챈다.
         self._swallowed: set[tuple[InputKind, int]] = set()
 
@@ -168,15 +171,18 @@ class MacHotkeyTapListener:
         self._thread = None
         if thread is not None and thread.is_alive():
             thread.join(timeout=1.5)
-        self._tap = None
-        self._run_loop = None
-        self._source = None
-        self._callback = None
+        if thread is None or not thread.is_alive():
+            self._tap = None
+            self._run_loop = None
+            self._source = None
+            self._callback = None
         self._reset_state()
 
     def _reset_state(self) -> None:
         self._chord_was_down = False
         self._swallowed_chord_keys.clear()
+        self._mod_was_down.clear()
+        self._swallowed_mod_keys.clear()
         self._swallowed.clear()
 
     def _run(self, ready: threading.Event) -> None:
@@ -249,6 +255,16 @@ class MacHotkeyTapListener:
                     quartz.CFRunLoopRemoveSource(
                         self._run_loop, self._source, quartz.kCFRunLoopCommonModes
                     )
+                if self._source is not None:
+                    invalidate_source = getattr(
+                        quartz, "CFRunLoopSourceInvalidate", None
+                    )
+                    if callable(invalidate_source):
+                        invalidate_source(self._source)
+                if self._tap is not None:
+                    invalidate_port = getattr(quartz, "CFMachPortInvalidate", None)
+                    if callable(invalidate_port):
+                        invalidate_port(self._tap)
             except Exception:
                 pass
 
@@ -285,9 +301,11 @@ class MacHotkeyTapListener:
 
         if type_ == quartz.kCGEventFlagsChanged:
             keycode = int(field(event, quartz.kCGKeyboardEventKeycode))
-            return (
-                None if self._chord_swallows(now, triggers["start"], keycode) else event
-            )
+            if self._chord_swallows(now, triggers["start"], keycode):
+                return None
+            if self._single_modifier_swallows(now, triggers, keycode):
+                return None
+            return event
 
         if type_ in (quartz.kCGEventKeyDown, quartz.kCGEventKeyUp):
             kind: InputKind = "key"
@@ -315,7 +333,7 @@ class MacHotkeyTapListener:
             if not trigger or not trigger_matches(trigger, kind, value):
                 continue
             if not self._allowed[action]():
-                return event
+                continue
             if kind == "wheel":
                 # 한 번 굴림(관성 포함)에 한 번만: 마지막 휠 입력 뒤 쉬었을 때만 발동.
                 last = self._last_wheel.get(action)
@@ -361,6 +379,51 @@ class MacHotkeyTapListener:
             self._swallowed_chord_keys.discard(keycode)
             return True
         return False
+
+    def _single_modifier_swallows(
+        self, now: float, triggers: dict[Action, str | None], keycode: int
+    ) -> bool:
+        """단일 수정키 트리거(예: runtime toggle의 Shift/Control/Option/Command)."""
+        canonical_map = {
+            "option": "ALT",
+            "alt": "ALT",
+            "control": "CTRL",
+            "ctrl": "CTRL",
+            "command": "CMD",
+            "cmd": "CMD",
+            "shift": "SHIFT",
+        }
+        down = KeyUtils.mac_modifiers_down()
+        swallowed = False
+        for action, trigger in triggers.items():
+            if not trigger:
+                self._mod_was_down[action] = False
+                continue
+            codes = KeyUtils.MAC_MODIFIER_KEYCODES.get(trigger.lower())
+            if not codes:
+                self._mod_was_down[action] = False
+                continue
+            canonical = canonical_map.get(trigger.lower(), "")
+            is_down = canonical in down
+            was_down = self._mod_was_down.get(action, False)
+            self._mod_was_down[action] = is_down
+            if not is_down:
+                # 해당 수정키의 좌/우 키가 모두 올라오면 잔류 가로챔 상태를 비운다.
+                if keycode in self._swallowed_mod_keys:
+                    swallowed = True
+                for code in codes:
+                    self._swallowed_mod_keys.discard(code)
+                continue
+            if keycode not in codes:
+                continue
+            if not was_down and self._allowed[action]():
+                self._swallowed_mod_keys.add(keycode)
+                self._fire(action, now)
+                swallowed = True
+            elif any(code in self._swallowed_mod_keys for code in codes):
+                self._swallowed_mod_keys.add(keycode)
+                swallowed = True
+        return swallowed
 
     def _trigger(self, action: Action) -> str | None:
         try:

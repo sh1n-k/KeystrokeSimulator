@@ -515,5 +515,55 @@ class TestRuntimeToggleUtils(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class TestAuditPlatformRegressions(unittest.TestCase):
+    def test_windows_process_name_preserves_dots(self):
+        win32api = MagicMock()
+        win32api.OpenProcess.return_value = "h"
+        win32process = MagicMock()
+        win32process.GetWindowThreadProcessId.return_value = (0, 7)
+        win32process.GetModuleFileNameEx.return_value = "C:/Games/My.Game.exe"
+        win32gui = MagicMock()
+        win32gui.IsWindowVisible.return_value = True
+        win32gui.GetWindowText.return_value = "Title"
+        win32gui.EnumWindows.side_effect = lambda cb, extra: [cb(1, extra)]
+        modules = {"win32api": win32api, "win32process": win32process, "win32gui": win32gui}
+        with patch.object(system, "_platform_module", side_effect=modules.__getitem__):
+            result = system.ProcessCollector._get_win()
+        self.assertEqual(result, [("My.Game", 7, ["Title"])])
+
+    def test_responsiveness_activity_begin_failure_does_not_leak_depth(self):
+        activity = system.ResponsivenessActivity()
+        with (
+            patch.object(system, "IS_MAC", True),
+            patch.object(system, "_platform_module", side_effect=RuntimeError("boom")),
+        ):
+            activity.begin()
+        self.assertEqual(activity._depth, 0)
+
+    def test_posix_non_positive_pid_is_not_alive(self):
+        if system.IS_WIN:
+            self.skipTest("POSIX only")
+        self.assertFalse(system.ProcessUtils.is_process_alive(0))
+        self.assertFalse(system.ProcessUtils.is_process_alive(-1))
+
+    def test_mac_mod_key_pressed_supports_command_flag_fallback(self):
+        def fake_symbol(name: str):
+            if name == "CGEventSourceKeyState":
+                return lambda _src, _code: False
+            if name == "CGEventSourceFlagsState":
+                return lambda _src: 0x100000
+            if name == "kCGEventFlagMaskCommand":
+                return 0x100000
+            return 1
+
+        with (
+            patch("app.platform.keys.IS_WIN", False),
+            patch("app.platform.keys.IS_MAC", True),
+            patch("app.platform.keys.quartz_symbol", side_effect=fake_symbol),
+        ):
+            self.assertTrue(KeyUtils.mod_key_pressed("command", physical_only=False))
+            self.assertTrue(KeyUtils.mod_key_pressed("cmd", physical_only=False))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 import sys
-from typing import Literal
+from typing import Literal, cast
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QScreen
 from PySide6.QtWidgets import QApplication, QStyleFactory, QWidget
 
 from app.ui import tokens
@@ -81,9 +81,16 @@ def run_button_qss(state: Literal["start", "stop", "disabled"]) -> str:
     )
 
 
+def primary_screen() -> QScreen | None:
+    """PySide6 stub은 QScreen을 반환한다고 적지만 런타임에 None일 수 있다."""
+    return cast(QScreen | None, QGuiApplication.primaryScreen())
+
+
 def caption(widget: QWidget) -> None:
-    """작고 흐린 보조 문구."""
-    font = widget.font()
-    font.setPointSizeF(max(font.pointSizeF() - 1.5, 9.0))
-    widget.setFont(font)
+    """작고 흐린 보조 문구. 여러 번 불러도 글꼴이 계속 줄어들지 않는다."""
+    if not widget.property("_ks_caption"):
+        font = widget.font()
+        font.setPointSizeF(max(font.pointSizeF() - 1.5, 9.0))
+        widget.setFont(font)
+        widget.setProperty("_ks_caption", True)
     widget.setStyleSheet("color: palette(placeholder-text);")

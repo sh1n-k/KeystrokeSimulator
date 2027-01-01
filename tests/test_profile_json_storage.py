@@ -763,5 +763,67 @@ class TestProfileDiscardsModificationKeys(unittest.TestCase):
         self.assertTrue(coerced["shift"]["enabled"])
 
 
+class TestAuditStorageRegressions(unittest.TestCase):
+    def test_rename_profile_files_updates_internal_name_case_only_and_cache(self):
+        from app.storage.profile_storage import rename_profile_files
+
+        with tempfile.TemporaryDirectory() as td:
+            prof_dir = Path(td)
+            save_profile(
+                prof_dir, ProfileModel(name="alpha", favorite=True, event_list=[]), name="alpha"
+            )
+            self.assertTrue(load_profile_favorites(prof_dir, ["alpha"])["alpha"])
+            rename_profile_files(prof_dir, "alpha", "Alpha")
+            loaded = load_profile(prof_dir, "Alpha", migrate=False)
+            self.assertEqual(loaded.name, "Alpha")
+            self.assertTrue(load_profile_favorites(prof_dir, ["Alpha"])["Alpha"])
+            rename_profile_files(prof_dir, "Alpha", "Beta")
+            self.assertEqual(load_profile(prof_dir, "Beta", migrate=False).name, "Beta")
+
+    def test_hexparty_codec_rejects_invalid_target_and_inverted_action_range(self):
+        from app.storage.profile_codec import event_from_dict
+
+        with self.assertRaises(ValueError):
+            event_from_dict(
+                {
+                    "event_name": "BadTarget",
+                    "hexparty_conditions": [{"source": "HP", "target": "bogus", "max_pct": 50}],
+                }
+            )
+        with self.assertRaises(ValueError):
+            event_from_dict(
+                {
+                    "event_name": "BadAction",
+                    "hexparty_action": {"source": "HP", "min_pct": 80, "max_pct": 20},
+                }
+            )
+
+    def test_corrupt_auxiliary_json_files_are_backed_up_before_overwrite(self):
+        from app.storage.app_state import StateUtils
+        from app.storage.modkey_sets_storage import save_modkey_sets
+        from app.storage.run_sets_storage import save_run_sets
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            orig_state = StateUtils.path
+            try:
+                StateUtils.path = root / "app_state.json"
+                StateUtils.path.write_text("{bad", encoding="utf-8")
+                StateUtils.save_main_app_state(profile="P")
+                self.assertEqual(len(list(root.glob("app_state.json.broken-*"))), 1)
+
+                mk = root / "modkey_sets.json"
+                mk.write_text("[]", encoding="utf-8")
+                save_modkey_sets({"Default": coerce_modification_keys({})}, mk)
+                self.assertEqual(len(list(root.glob("modkey_sets.json.broken-*"))), 1)
+
+                rs = root / "run_sets.json"
+                rs.write_text("{bad", encoding="utf-8")
+                save_run_sets({"Raid": ["P"]}, rs)
+                self.assertEqual(len(list(root.glob("run_sets.json.broken-*"))), 1)
+            finally:
+                StateUtils.path = orig_state
+
+
 if __name__ == "__main__":
     unittest.main()

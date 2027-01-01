@@ -8,7 +8,11 @@ from pathlib import Path
 from typing import cast
 
 from loguru import logger
-from app.storage.json_objects import as_object_dict, write_text_atomic
+from app.storage.json_objects import (
+    as_object_dict,
+    backup_corrupt_file,
+    write_text_atomic,
+)
 
 RUN_SETS_SCHEMA_VERSION = 1
 DEFAULT_RUN_SETS_PATH = Path("run_sets.json")
@@ -101,11 +105,25 @@ def load_run_sets(path: Path | None = None) -> dict[str, list[str]]:
         return empty_catalog()
 
 
+def _is_corrupt_json_object(target: Path) -> bool:
+    if not target.exists():
+        return False
+    try:
+        raw: object = json.loads(target.read_text(encoding="utf-8"))
+        return not isinstance(raw, dict)
+    except Exception:
+        return True
+
+
 def save_run_sets(
     catalog: Mapping[str, list[str]], path: Path | None = None
 ) -> None:
     target = Path(path) if path is not None else DEFAULT_RUN_SETS_PATH
+    if _is_corrupt_json_object(target):
+        backup = backup_corrupt_file(target)
+        logger.warning(f"Backed up corrupt run sets file to {backup.name}")
     payload = _catalog_to_payload(catalog)
+    target.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 

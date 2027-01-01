@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
+from app.domain.models import EventModel
 from app.engine import processor as processor_module
 from app.engine import repeated_error_log as repeated_error_log_module
 from app.engine.modification_keys import ModificationKeyHandler
@@ -652,6 +653,102 @@ class TestWaitUsesMonotonicClock(unittest.IsolatedAsyncioTestCase):
 
         proc.sim.press.assert_called_once_with(65)
         proc.sim.release.assert_called_once_with(65)
+
+
+class TestAuditEngineRegressions(unittest.IsolatedAsyncioTestCase):
+    def test_edge_region_checkpoint_alignment_and_negative_pixel_guard(self):
+        from PIL import Image
+        from app.engine.image_frame import ImageFrame
+
+        img = Image.new("RGB", (40, 40), (10, 20, 30))
+        img.putpixel((2, 2), (200, 100, 50))
+        evt_model = EventModel(
+            event_name="EdgeRegion",
+            key_to_enter="A",
+            match_mode="region",
+            region_size=(20, 20),
+            latest_position=(0, 0),
+            clicked_position=(2, 2),
+            held_screenshot=img,
+            ref_pixel_value=(200, 100, 50),
+        )
+        proc = _make_processor_stub()
+        proc.key_codes = {"A": 65}
+        compiled = proc._init_event_data([evt_model])[0]
+        # base_x = 2 - 10 = -8, x1 = 0 -> dx = 8
+        self.assertTrue(all(pt["pos"][0] >= 8 and pt["pos"][1] >= 8 for pt in compiled["check_points"]))
+
+        # 픽셀 모드 음수 좌표는 wrap-around 없이 False 반환
+        frame = ImageFrame.from_rgb_image(img)
+        neg_evt = {
+            "name": "Neg",
+            "mode": "pixel",
+            "invert": False,
+            "rel_x": -1,
+            "rel_y": 0,
+            "ref_bgr": (30, 20, 10),
+        }
+        self.assertFalse(proc._check_match(frame, neg_evt))
+
+    async def test_stopped_event_blocks_press_even_after_term_event_cleared(self):
+        proc = _make_processor_stub()
+        proc._stopped = threading.Event()
+        proc._stopped.set()
+        proc.term_event.clear()
+        await proc._press_key_async({"name": "E", "key": "A"})
+        proc.sim.press.assert_not_called()
+
+    def test_start_cooldown_propagates_to_duplicate_hexparty_dynamic_actions(self):
+        from app.domain.hexparty import HexPartyAction
+
+        action = HexPartyAction(source="HP", max_pct=80, unit_keys=(("party1", "F1"),))
+        base1 = {
+            "name": "Heal1",
+            "mode": "none",
+            "center_x": 0,
+            "center_y": 0,
+            "invert": False,
+            "key": None,
+            "dur": None,
+            "rand": None,
+            "cooldown_s": 1.0,
+            "group": None,
+            "priority": 0,
+            "conds": {},
+            "gconds": {},
+            "hp_conds": [],
+            "hp_action": action,
+            "hp_unit_keys": {"party1": "F1"},
+        }
+        base2 = dict(base1, name="Heal2")
+        proc = _make_processor_stub()
+        proc.event_data_list = [base1, base2]
+        proc._cooldown_until = {}
+        resolved = dict(base1, key="F1", hp_selected_unit="party1")
+        proc._start_cooldown(resolved, 2.0)
+        self.assertIn("Heal1", proc._cooldown_until)
+        self.assertIn("Heal2", proc._cooldown_until)
+
+    async def test_target_then_skill_calls_are_serialized(self):
+        import asyncio
+
+        proc = _make_processor_stub()
+        proc.key_codes = {"F1": 1, "F2": 2, "Q": 3}
+        order: list[str] = []
+
+        def record_press(code):
+            order.append(f"d{code}")
+
+        def record_release(code):
+            order.append(f"u{code}")
+
+        proc.sim.press.side_effect = record_press
+        proc.sim.release.side_effect = record_release
+        e1 = {"name": "A", "key": "Q", "target_key": "F1", "target_delay_s": 0.01, "dur": 10, "rand": None}
+        e2 = {"name": "B", "key": "Q", "target_key": "F2", "target_delay_s": 0.01, "dur": 10, "rand": None}
+        await asyncio.gather(proc._press_key_async(e1), proc._press_key_async(e2))
+        # 두 번째 타겟 키가 첫 번째 스킬 키보다 먼저 눌리지 않아야 한다.
+        self.assertIn(order, (["d1", "u1", "d3", "u3", "d2", "u2", "d3", "u3"], ["d2", "u2", "d3", "u3", "d1", "u1", "d3", "u3"]))
 
 
 if __name__ == "__main__":

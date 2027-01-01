@@ -102,7 +102,8 @@ def capture_scale() -> float:
     """
     if sys.platform != "win32":
         return 1.0
-    return float(QGuiApplication.primaryScreen().devicePixelRatio())
+    screen = style.primary_screen()
+    return float(screen.devicePixelRatio()) if screen is not None else 1.0
 
 
 def _to_capture(value: int, scale: float) -> int:
@@ -294,6 +295,8 @@ class CaptureHud(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._last_swatch_fill: str | None = None
+        self._last_status_tone: Tone | None = None
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.mode: HudMode = mode
         self.on_name_change = on_name_change
@@ -337,6 +340,8 @@ class CaptureHud(QWidget):
             self.setWindowModality(Qt.WindowModality.ApplicationModal)
         # 창 자체가 포커스를 받아야 CTRL 고정이 바로 동작한다. 그렇지 않으면
         # 첫 위젯인 이름칸이 포커스를 가져가 CTRL이 입력으로 취급된다.
+        self._last_swatch_fill: str | None = None
+        self._last_status_tone: Tone | None = None
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.show()
         self.setFocus()
@@ -423,7 +428,8 @@ class CaptureHud(QWidget):
         # 크기는 자주 바꾸므로 고급에 숨기지 않는다.
         size_row = QHBoxLayout()
         size_row.setSpacing(tokens.SPACE_1)
-        size_row.addWidget(QLabel(txt("Size", "크기")))
+        self.lbl_size = QLabel(txt("Size", "크기"))
+        size_row.addWidget(self.lbl_size)
         self.size_spins: list[QSpinBox] = []
         for axis in ("W", "H"):
             axis_label = QLabel(axis)
@@ -443,21 +449,21 @@ class CaptureHud(QWidget):
         size_row.addStretch(1)
         root.addLayout(size_row)
 
-        hint = QLabel(
+        self.lbl_hint = QLabel(
             txt(
                 "ALT move · wheel resize · CTRL freeze · click to pick · arrows nudge",
                 "ALT 이동 · 휠 크기 · CTRL 고정 · 클릭 지정 · 화살표 미세 이동",
             )
         )
-        style.caption(hint)
-        hint.setWordWrap(True)
-        hint.setFixedWidth(HUD_WRAP)
+        style.caption(self.lbl_hint)
+        self.lbl_hint.setWordWrap(True)
+        self.lbl_hint.setFixedWidth(HUD_WRAP)
         self.lbl_status = QLabel()
         self.lbl_status.setWordWrap(True)
         self.lbl_status.setFixedWidth(HUD_WRAP)
         status_box = QVBoxLayout()
         status_box.setSpacing(2)
-        status_box.addWidget(hint)
+        status_box.addWidget(self.lbl_hint)
         status_box.addWidget(self.lbl_status)
         root.addLayout(status_box)
 
@@ -495,9 +501,12 @@ class CaptureHud(QWidget):
         grid.setVerticalSpacing(2)
         self.pos_entries: list[QLineEdit] = []
         self.pixel_entries: list[QLineEdit] = []
+        self.adv_row_labels: list[QLabel] = []
         rows = ((txt("Box", "위치"), "pos"), (txt("Pixel", "픽셀"), "pixel"))
         for row, (label, kind) in enumerate(rows):
-            grid.addWidget(QLabel(label), row, 0)
+            row_lbl = QLabel(label)
+            self.adv_row_labels.append(row_lbl)
+            grid.addWidget(row_lbl, row, 0)
             for col, axis in enumerate(("X", "Y")):
                 axis_label = QLabel(axis)
                 style.caption(axis_label)
@@ -533,7 +542,9 @@ class CaptureHud(QWidget):
         """박스 가운데가 있는 모니터의 사용 가능 영역(캡처 좌표)."""
         s = self._scale
         center = QPoint(int((box[0] + box[2] / 2) / s), int((box[1] + box[3] / 2) / s))
-        screen = QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()
+        screen = QGuiApplication.screenAt(center) or style.primary_screen()
+        if screen is None:
+            return box
         area = screen.availableGeometry()
         return (
             _to_capture(area.x(), s),
@@ -562,7 +573,10 @@ class CaptureHud(QWidget):
             if screen is not None and screen.availableGeometry().contains(point):
                 self.move(point)
                 return
-        area = QGuiApplication.primaryScreen().availableGeometry()
+        primary = style.primary_screen()
+        if primary is None:
+            return
+        area = primary.availableGeometry()
         size = self.sizeHint()
         self.move(
             area.x() + (area.width() - size.width()) // 2,
@@ -787,9 +801,11 @@ class CaptureHud(QWidget):
         color, point = self.controller.info()
         rgb = ",".join(str(int(c)) for c in color[:3]) if color else "—"
         fill = color_hex(color) if color else "palette(alternate-base)"
-        self.swatch.setStyleSheet(
-            f"QFrame {{ background: {fill}; border: 1px solid palette(mid); }}"
-        )
+        if fill != self._last_swatch_fill:
+            self._last_swatch_fill = fill
+            self.swatch.setStyleSheet(
+                f"QFrame {{ background: {fill}; border: 1px solid palette(mid); }}"
+            )
         self.lbl_info.setText(f"{rgb}  ({point[0]}, {point[1]})")
         self._sync_entries()
 
@@ -813,10 +829,30 @@ class CaptureHud(QWidget):
     def _render_status(self) -> None:
         text, tone = self.controller.status()
         self.lbl_status.setText(text)
-        self.lbl_status.setStyleSheet(f"QLabel {{ color: {_tone_color(tone)}; }}")
+        if tone != self._last_status_tone:
+            self._last_status_tone = tone
+            self.lbl_status.setStyleSheet(f"QLabel {{ color: {_tone_color(tone)}; }}")
         self.btn_apply.setEnabled(self.controller.is_ready())
         if self.lbl_title is not None:
             self.lbl_title.setText(self.controller.title())
+
+    def retranslate(self) -> None:
+        """설정에서 언어를 바꿨을 때 열려 있는 캡처 HUD 문구를 다시 그린다."""
+        if self.entry_name is not None:
+            self.entry_name.setPlaceholderText(txt("Event name", "이벤트 이름"))
+        self.lbl_size.setText(txt("Size", "크기"))
+        self.lbl_hint.setText(
+            txt(
+                "ALT move · wheel resize · CTRL freeze · click to pick · arrows nudge",
+                "ALT 이동 · 휠 크기 · CTRL 고정 · 클릭 지정 · 화살표 미세 이동",
+            )
+        )
+        self.adv_row_labels[0].setText(txt("Box", "위치"))
+        self.adv_row_labels[1].setText(txt("Pixel", "픽셀"))
+        self.btn_recapture.setText(txt("Recapture", "다시 캡처"))
+        self.btn_apply.setText(txt("Apply ↵", "적용 ↵"))
+        self._sync_advanced_label()
+        self._render_status()
 
     # -- lifecycle ------------------------------------------------------------
 

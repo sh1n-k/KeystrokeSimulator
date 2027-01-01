@@ -405,3 +405,21 @@ class TestNotificationSoundPacks(unittest.TestCase):
         self.assertIsNot(classic_queued, soft_queued)
         player.play_stop_sound()
         self.assertEqual(len(player._active_sounds), 2)
+
+    @patch("app.utils.sounds.miniaudio.PlaybackDevice")
+    @patch("app.utils.sounds.miniaudio.decode")
+    def test_single_sound_fast_path_and_close_unregisters_atexit(
+        self, mock_decode, _mock_device
+    ):
+        mock_decode.return_value.samples = array.array("h", [10, 20, 30, 40])
+        player = SoundPlayer()
+        stream = player._mix_stream()
+        next(stream)
+        player._device = MagicMock()
+        player._active_sounds.append(_ActiveSound(array.array("h", [10, 20, 30, 40]), 0))
+        out = stream.send(3)
+        self.assertEqual(list(out), [10, 20, 30, 40, 0, 0])
+        self.assertIsNotNone(player._atexit_cb)
+        player.close()
+        self.assertIsNone(player._atexit_cb)
+

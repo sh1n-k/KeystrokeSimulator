@@ -68,11 +68,21 @@ class ImageFrame:
     def to_rgb_image(self) -> Image.Image:
         """편집기 미리보기용 RGB 이미지. crop된 프레임의 패딩을 걷어낸다."""
         packed = self.width * self.pixel_stride
+        raw_mode = "BGRX" if self.pixel_stride == 4 else "BGR"
+        if self.offset == 0 and self.row_stride == packed:
+            total = self.height * packed
+            raw = (
+                self.data[:total]
+                if isinstance(self.data, bytes)
+                else bytes(self.data[:total])
+            )
+            return Image.frombytes(
+                "RGB", (self.width, self.height), raw, "raw", raw_mode
+            )
         rows = bytearray(self.height * packed)
         for y in range(self.height):
             start = self.offset + y * self.row_stride
             rows[y * packed : (y + 1) * packed] = self.data[start : start + packed]
-        raw_mode = "BGRX" if self.pixel_stride == 4 else "BGR"
         return Image.frombytes(
             "RGB", (self.width, self.height), bytes(rows), "raw", raw_mode
         )

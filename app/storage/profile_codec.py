@@ -1,0 +1,678 @@
+"""프로필·이벤트 JSON 직렬화/역직렬화 및 레거시 스키마 판정."""
+
+from __future__ import annotations
+
+import base64
+import io
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from typing import cast, get_args
+
+from loguru import logger
+from PIL import Image
+
+from app.domain.gauge import (
+    GAUGE_DROP_WINDOW_MAX_MS,
+    GAUGE_DROP_WINDOW_MIN_MS,
+    gauge_condition_valid,
+)
+from app.domain.hexparty import (
+    HEXPARTY_DEFAULT_TARGET_DELAY_MS,
+    HEXPARTY_DELTA_WINDOW_MAX_MS,
+    HEXPARTY_DELTA_WINDOW_MIN_MS,
+    HEXPARTY_MAX_TANK_WEIGHT_PCT,
+    HEXPARTY_UNITS,
+    ConditionTarget,
+    HexPartyAction,
+    HexPartyCondition,
+    hexparty_condition_valid,
+)
+from app.domain.models import (
+    MAX_GAUGE_CELLS,
+    MIN_GAUGE_CELLS,
+    EventModel,
+    GaugeCondition,
+    ProfileModel,
+)
+from app.domain.profile_events import next_available_event_name
+from app.domain.runtime_toggle import normalize_runtime_toggle_trigger
+from app.domain.validation import MAX_COOLDOWN_MS, normalized_event_name
+from app.storage.json_objects import as_object_dict
+
+PROFILE_SCHEMA_VERSION = 1
+_PNG_B64_ATTR = "_ks_png_b64"
+_PNG_IDENTITY_ATTR = "_ks_png_identity"
+
+_VALID_CONDITION_TARGETS: frozenset[str] = frozenset(get_args(ConditionTarget))
+
+# Canonical keys written by profile_to_dict / event_to_dict. Anything else is legacy.
+_PROFILE_ROOT_KEYS = frozenset({"schema_version", "profile", "events"})
+_PROFILE_META_KEYS = frozenset(
+    {"name", "favorite", "runtime_toggle_enabled", "runtime_toggle_key"}
+)
+_EVENT_KEYS = frozenset(
+    {
+        "event_name",
+        "use_event",
+        "capture_size",
+        "latest_position",
+        "clicked_position",
+        "ref_pixel_value",
+        "key_to_enter",
+        "press_duration_ms",
+        "randomization_ms",
+        "match_mode",
+        "invert_match",
+        "region_size",
+        "execute_action",
+        "group_id",
+        "priority",
+        "conditions",
+        "runtime_toggle_member",
+        "wait_action",
+        "cooldown_ms",
+        "held_screenshot",
+        "gauge_end_position",
+        "gauge_empty_value",
+        "gauge_cells",
+        "gauge_drop_window_ms",
+        "gauge_drop_cells",
+        "gauge_conditions",
+        "hexparty_end_position",
+        "hexparty_target_keys",
+        "hexparty_target_delay_ms",
+        "hexparty_conditions",
+        "hexparty_action",
+    }
+)
+_HELD_SCREENSHOT_KEYS = frozenset({"format", "data_b64"})
+
+
+def _image_identity(img: Image.Image) -> tuple[int, tuple[int, int], str]:
+    return (id(img), img.size, img.mode)
+
+
+def _cache_png_b64(img: Image.Image, data_b64: str) -> None:
+    setattr(img, _PNG_B64_ATTR, data_b64)
+    setattr(img, _PNG_IDENTITY_ATTR, _image_identity(img))
+
+
+def _get_cached_png_b64(img: Image.Image) -> str | None:
+    cached_b64 = getattr(img, _PNG_B64_ATTR, None)
+    cached_identity = getattr(img, _PNG_IDENTITY_ATTR, None)
+    if cached_b64 and cached_identity == _image_identity(img):
+        return cached_b64
+    return None
+
+
+def _img_to_png_b64(img: Image.Image) -> str:
+    if cached := _get_cached_png_b64(img):
+        return cached
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    data_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    _cache_png_b64(img, data_b64)
+    return data_b64
+
+
+def _png_b64_to_img(data_b64: str) -> Image.Image:
+    raw = base64.b64decode(data_b64.encode("ascii"))
+    with Image.open(io.BytesIO(raw)) as im:
+        img = im.copy()
+    _cache_png_b64(img, data_b64)
+    return img
+
+
+def _to_xy(v: object) -> tuple[int, int] | None:
+    if v is None:
+        return None
+    if isinstance(v, Sequence) and not isinstance(v, (str, bytes, bytearray)):
+        seq = cast(Sequence[object], v)
+        if len(seq) < 2:
+            return None
+        x, y = seq[0], seq[1]
+        if not isinstance(x, (int, float, str)) or not isinstance(y, (int, float, str)):
+            return None
+        try:
+            return (int(x), int(y))
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return None
+
+
+def _to_rgba(v: object) -> tuple[int, ...] | None:
+    if v is None:
+        return None
+    if isinstance(v, Sequence) and not isinstance(v, (str, bytes, bytearray)):
+        seq = cast(Sequence[object], v)
+        if len(seq) < 3:
+            return None
+        values: list[int] = []
+        for item in seq:
+            if not isinstance(item, (int, float, str)):
+                return None
+            try:
+                values.append(int(item))
+            except (TypeError, ValueError, OverflowError):
+                return None
+        return tuple(values)
+    return None
+
+
+def _to_int(v: object, default: int = 0) -> int:
+    if isinstance(v, bool):
+        return default
+    if not isinstance(v, (int, float, str)):
+        return default
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _to_float_or_none(v: object) -> float | None:
+    if v is None or isinstance(v, bool):
+        return None
+    if not isinstance(v, (int, float, str)):
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _to_str_or_none(v: object) -> str | None:
+    if v is None:
+        return None
+    return str(v)
+
+
+def _to_conditions(v: object) -> dict[str, bool]:
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise ValueError("conditions must be an object")
+    raw_conditions = cast(Mapping[object, object], v)
+    conditions: dict[str, bool] = {}
+    for key, value in raw_conditions.items():
+        if not isinstance(value, bool):
+            raise ValueError(f"condition '{key}' must be a boolean")
+        conditions[str(key)] = value
+    return conditions
+
+
+def _to_optional_cells(v: object, label: str) -> int | None:
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= MAX_GAUGE_CELLS:
+        raise ValueError(f"{label} must be an integer in 0..{MAX_GAUGE_CELLS} or null")
+    return v
+
+
+def _clamped_int(v: object, default: int, lo: int, hi: int) -> int:
+    return max(lo, min(hi, _to_int(v, default=default)))
+
+
+def _to_gauge_conditions(v: object) -> dict[str, GaugeCondition]:
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise ValueError("gauge_conditions must be an object")
+    raw_conditions = cast(Mapping[object, object], v)
+    conditions: dict[str, GaugeCondition] = {}
+    for key, value in raw_conditions.items():
+        raw = as_object_dict(value)
+        if raw is None:
+            raise ValueError(f"gauge condition '{key}' must be an object")
+        drop = raw.get("drop")
+        if drop is not None and not isinstance(drop, bool):
+            raise ValueError(f"gauge condition '{key}' drop must be a boolean or null")
+        condition = GaugeCondition(
+            min_cells=_to_optional_cells(raw.get("min"), f"gauge condition '{key}' min"),
+            max_cells=_to_optional_cells(raw.get("max"), f"gauge condition '{key}' max"),
+            drop=drop,
+        )
+        if not gauge_condition_valid(condition):
+            raise ValueError(f"gauge condition '{key}' is empty or has min > max")
+        conditions[str(key)] = condition
+    return conditions
+
+
+def _gauge_conditions_to_dict(
+    conditions: Mapping[str, GaugeCondition],
+) -> dict[str, dict[str, object]]:
+    return {
+        name: {"min": cond.min_cells, "max": cond.max_cells, "drop": cond.drop}
+        for name, cond in conditions.items()
+    }
+
+
+def _to_optional_pct(v: object, label: str) -> int | None:
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 100:
+        raise ValueError(f"{label} must be an integer in 0..100 or null")
+    return v
+
+
+def _to_unit_key_dict(v: object) -> dict[str, str]:
+    if v is None:
+        return {}
+    raw = as_object_dict(v)
+    if raw is None:
+        raise ValueError("unit keys must be an object")
+    out: dict[str, str] = {}
+    for k, val in raw.items():
+        if k in HEXPARTY_UNITS and isinstance(val, str) and val.strip():
+            out[k] = val.strip()
+    return out
+
+
+def _to_hexparty_conditions(v: object) -> list[HexPartyCondition]:
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise ValueError("hexparty_conditions must be a list")
+    out: list[HexPartyCondition] = []
+    for idx, item in enumerate(cast(list[object], v)):
+        raw = as_object_dict(item)
+        if raw is None:
+            raise ValueError(f"hexparty condition #{idx} must be an object")
+        source = str(raw.get("source") or "").strip()
+        target = str(raw.get("target") or "player")
+        if target not in _VALID_CONDITION_TARGETS:
+            raise ValueError(f"hexparty condition #{idx} invalid target")
+        metric = str(raw.get("metric") or "health")
+        if metric not in ("health", "power"):
+            raise ValueError(f"hexparty condition #{idx} invalid metric")
+        delta_mode_raw = raw.get("delta_mode")
+        delta_mode = (
+            "drop"
+            if delta_mode_raw == "drop"
+            else ("rise" if delta_mode_raw == "rise" else None)
+        )
+        cond = HexPartyCondition(
+            source=source,
+            target=cast(ConditionTarget, target),
+            metric="power" if metric == "power" else "health",
+            min_pct=_to_optional_pct(raw.get("min_pct"), f"hexparty cond #{idx} min_pct"),
+            max_pct=_to_optional_pct(raw.get("max_pct"), f"hexparty cond #{idx} max_pct"),
+            delta_mode=delta_mode,
+            delta_pct=_to_optional_pct(
+                raw.get("delta_pct"), f"hexparty cond #{idx} delta_pct"
+            ),
+            delta_window_ms=_clamped_int(
+                raw.get("delta_window_ms", 1000),
+                1000,
+                HEXPARTY_DELTA_WINDOW_MIN_MS,
+                HEXPARTY_DELTA_WINDOW_MAX_MS,
+            ),
+            min_count=_clamped_int(raw.get("min_count", 1), 1, 1, len(HEXPARTY_UNITS)),
+        )
+        if not hexparty_condition_valid(cond):
+            raise ValueError(f"hexparty condition #{idx} is invalid")
+        out.append(cond)
+    return out
+
+
+def _hexparty_conditions_to_list(
+    conditions: Sequence[HexPartyCondition],
+) -> list[dict[str, object]]:
+    return [
+        {
+            "source": c.source,
+            "target": c.target,
+            "metric": c.metric,
+            "min_pct": c.min_pct,
+            "max_pct": c.max_pct,
+            "delta_mode": c.delta_mode,
+            "delta_pct": c.delta_pct,
+            "delta_window_ms": int(c.delta_window_ms),
+            "min_count": int(c.min_count),
+        }
+        for c in conditions
+    ]
+
+
+def _to_hexparty_action(v: object) -> HexPartyAction | None:
+    if v is None:
+        return None
+    raw = as_object_dict(v)
+    if raw is None:
+        raise ValueError("hexparty_action must be an object")
+    source = str(raw.get("source") or "").strip()
+    if not source:
+        raise ValueError("hexparty_action requires source")
+    scope_raw = str(raw.get("scope") or "all")
+    scope = scope_raw if scope_raw in ("all", "tank", "non_self") else "all"
+    metric = "power" if str(raw.get("metric") or "health") == "power" else "health"
+    delta_mode_raw = raw.get("delta_mode")
+    delta_mode = (
+        "drop"
+        if delta_mode_raw == "drop"
+        else ("rise" if delta_mode_raw == "rise" else None)
+    )
+    select_by = (
+        "largest_drop"
+        if str(raw.get("select_by") or "lowest_pct") == "largest_drop"
+        else "lowest_pct"
+    )
+    binding_mode = (
+        "target_then_skill"
+        if str(raw.get("binding_mode") or "unit_keys") == "target_then_skill"
+        else "unit_keys"
+    )
+    unit_keys_dict = _to_unit_key_dict(raw.get("unit_keys"))
+    min_pct = _to_optional_pct(raw.get("min_pct"), "hexparty_action min_pct")
+    max_pct = _to_optional_pct(raw.get("max_pct"), "hexparty_action max_pct")
+    if min_pct is not None and max_pct is not None and min_pct > max_pct:
+        raise ValueError("hexparty_action min_pct must be <= max_pct")
+    return HexPartyAction(
+        source=source,
+        scope=scope,  # type: ignore[arg-type]
+        metric=metric,  # type: ignore[arg-type]
+        min_pct=min_pct,
+        max_pct=max_pct,
+        delta_mode=delta_mode,  # type: ignore[arg-type]
+        delta_pct=_to_optional_pct(raw.get("delta_pct"), "hexparty_action delta_pct"),
+        delta_window_ms=_clamped_int(
+            raw.get("delta_window_ms", 1000),
+            1000,
+            HEXPARTY_DELTA_WINDOW_MIN_MS,
+            HEXPARTY_DELTA_WINDOW_MAX_MS,
+        ),
+        select_by=select_by,  # type: ignore[arg-type]
+        tank_weight_pct=_clamped_int(
+            raw.get("tank_weight_pct", 0), 0, 0, HEXPARTY_MAX_TANK_WEIGHT_PCT
+        ),
+        binding_mode=binding_mode,  # type: ignore[arg-type]
+        unit_keys=tuple(sorted(unit_keys_dict.items())),
+        unit_cooldown_ms=_clamped_int(
+            raw.get("unit_cooldown_ms", 0), 0, 0, MAX_COOLDOWN_MS
+        ),
+    )
+
+
+def _hexparty_action_to_dict(action: HexPartyAction | None) -> dict[str, object] | None:
+    if action is None:
+        return None
+    return {
+        "source": action.source,
+        "scope": action.scope,
+        "metric": action.metric,
+        "min_pct": action.min_pct,
+        "max_pct": action.max_pct,
+        "delta_mode": action.delta_mode,
+        "delta_pct": action.delta_pct,
+        "delta_window_ms": int(action.delta_window_ms),
+        "select_by": action.select_by,
+        "tank_weight_pct": int(action.tank_weight_pct),
+        "binding_mode": action.binding_mode,
+        "unit_keys": action.unit_key_map(),
+        "unit_cooldown_ms": int(action.unit_cooldown_ms),
+    }
+
+
+def normalize_loaded_event_names(profile: ProfileModel) -> bool:
+    events = list(profile.event_list or [])
+    if not events:
+        return False
+
+    raw_names = [normalized_event_name(evt.event_name) for evt in events]
+    duplicates = {
+        name
+        for name, count in Counter(name for name in raw_names if name).items()
+        if count > 1
+    }
+
+    used_names: set[str] = set()
+    changed = False
+    for index, evt in enumerate(events, start=1):
+        current_name = normalized_event_name(evt.event_name)
+        base_name = current_name or f"Event {index}"
+        if current_name in duplicates or not current_name:
+            final_name = next_available_event_name(base_name, used_names)
+        else:
+            final_name = base_name
+
+        if evt.event_name != final_name:
+            evt.event_name = final_name
+            changed = True
+        used_names.add(final_name)
+
+    return changed
+
+
+def ensure_profile_defaults(p: ProfileModel) -> None:
+    p.favorite = bool(p.favorite)
+    p.runtime_toggle_enabled = bool(p.runtime_toggle_enabled)
+    runtime_toggle_key = p.runtime_toggle_key
+    normalized_toggle_key = normalize_runtime_toggle_trigger(runtime_toggle_key)
+    if normalized_toggle_key:
+        p.runtime_toggle_key = normalized_toggle_key
+    else:
+        p.runtime_toggle_key = (
+            str(runtime_toggle_key).strip() if runtime_toggle_key else None
+        )
+
+    p.modification_keys = None
+
+    if getattr(p, "event_list", None) is None:
+        p.event_list = []
+
+    for evt in p.event_list:
+        evt.runtime_toggle_member = bool(evt.runtime_toggle_member)
+        evt.priority = int(evt.priority or 0)
+        if not evt.conditions:
+            evt.conditions = {}
+
+
+def event_to_dict(evt: EventModel) -> dict[str, object]:
+    held_img = evt.held_screenshot
+    held_payload: dict[str, str] | None = None
+    if held_img is not None:
+        held_payload = {"format": "png", "data_b64": _img_to_png_b64(held_img)}
+
+    return {
+        "event_name": evt.event_name,
+        "use_event": bool(evt.use_event),
+        "capture_size": list(evt.capture_size or (100, 100)),
+        "latest_position": list(evt.latest_position or []) or None,
+        "clicked_position": list(evt.clicked_position or []) or None,
+        "ref_pixel_value": list(evt.ref_pixel_value or []) or None,
+        "key_to_enter": evt.key_to_enter,
+        "press_duration_ms": evt.press_duration_ms,
+        "randomization_ms": evt.randomization_ms,
+        "match_mode": evt.match_mode,
+        "invert_match": bool(evt.invert_match),
+        "region_size": list(evt.region_size or []) or None,
+        "execute_action": bool(evt.execute_action),
+        "group_id": evt.group_id,
+        "priority": int(evt.priority or 0),
+        "conditions": dict(evt.conditions or {}),
+        "runtime_toggle_member": bool(evt.runtime_toggle_member),
+        "wait_action": bool(evt.wait_action),
+        "cooldown_ms": int(evt.cooldown_ms or 0),
+        "held_screenshot": held_payload,
+        "gauge_end_position": list(evt.gauge_end_position or []) or None,
+        "gauge_empty_value": list(evt.gauge_empty_value or []) or None,
+        "gauge_cells": int(evt.gauge_cells),
+        "gauge_drop_window_ms": int(evt.gauge_drop_window_ms),
+        "gauge_drop_cells": int(evt.gauge_drop_cells),
+        "gauge_conditions": _gauge_conditions_to_dict(evt.gauge_conditions or {}),
+        "hexparty_end_position": list(evt.hexparty_end_position or []) or None,
+        "hexparty_target_keys": dict(evt.hexparty_target_keys or {}),
+        "hexparty_target_delay_ms": int(evt.hexparty_target_delay_ms),
+        "hexparty_conditions": _hexparty_conditions_to_list(
+            evt.hexparty_conditions or ()
+        ),
+        "hexparty_action": _hexparty_action_to_dict(evt.hexparty_action),
+    }
+
+
+def event_from_dict(d: Mapping[str, object]) -> EventModel:
+    held_payload = d.get("held_screenshot")
+    held_img = None
+    if isinstance(held_payload, dict):
+        payload = cast(dict[str, object], held_payload)
+        data_b64 = payload.get("data_b64")
+        fmt_raw = payload.get("format")
+        fmt = fmt_raw.lower() if isinstance(fmt_raw, str) else "png"
+        if fmt != "png":
+            raise ValueError(f"Unsupported image format: {fmt}")
+        if isinstance(data_b64, str) and data_b64:
+            held_img = _png_b64_to_img(data_b64)
+
+    latest_pos = _to_xy(d.get("latest_position"))
+    clicked_pos = _to_xy(d.get("clicked_position"))
+    ref_pixel = _to_rgba(d.get("ref_pixel_value"))
+    region_size = _to_xy(d.get("region_size"))
+    capture_size = _to_xy(d.get("capture_size")) or (100, 100)
+
+    return EventModel(
+        event_name=_to_str_or_none(d.get("event_name")),
+        capture_size=capture_size,
+        latest_position=latest_pos,
+        clicked_position=clicked_pos,
+        held_screenshot=held_img,
+        ref_pixel_value=ref_pixel,
+        key_to_enter=_to_str_or_none(d.get("key_to_enter")),
+        press_duration_ms=_to_float_or_none(d.get("press_duration_ms")),
+        randomization_ms=_to_float_or_none(d.get("randomization_ms")),
+        use_event=bool(d.get("use_event", True)),
+        match_mode=str(d.get("match_mode", "pixel") or "pixel"),
+        invert_match=bool(d.get("invert_match", False)),
+        region_size=region_size,
+        execute_action=bool(d.get("execute_action", True)),
+        group_id=_to_str_or_none(d.get("group_id")),
+        priority=_to_int(d.get("priority", 0), default=0),
+        conditions=_to_conditions(d.get("conditions")),
+        runtime_toggle_member=bool(d.get("runtime_toggle_member", False)),
+        wait_action=bool(d.get("wait_action", False)),
+        cooldown_ms=_clamped_int(d.get("cooldown_ms", 0), 0, 0, MAX_COOLDOWN_MS),
+        gauge_end_position=_to_xy(d.get("gauge_end_position")),
+        gauge_empty_value=_to_rgba(d.get("gauge_empty_value")),
+        gauge_cells=_clamped_int(
+            d.get("gauge_cells", 10), 10, MIN_GAUGE_CELLS, MAX_GAUGE_CELLS
+        ),
+        gauge_drop_window_ms=_clamped_int(
+            d.get("gauge_drop_window_ms", 1000),
+            1000,
+            GAUGE_DROP_WINDOW_MIN_MS,
+            GAUGE_DROP_WINDOW_MAX_MS,
+        ),
+        gauge_drop_cells=_clamped_int(
+            d.get("gauge_drop_cells", 3), 3, 1, MAX_GAUGE_CELLS
+        ),
+        gauge_conditions=_to_gauge_conditions(d.get("gauge_conditions")),
+        hexparty_end_position=_to_xy(d.get("hexparty_end_position")),
+        hexparty_target_keys=_to_unit_key_dict(d.get("hexparty_target_keys")),
+        hexparty_target_delay_ms=_clamped_int(
+            d.get("hexparty_target_delay_ms", HEXPARTY_DEFAULT_TARGET_DELAY_MS),
+            HEXPARTY_DEFAULT_TARGET_DELAY_MS,
+            0,
+            1000,
+        ),
+        hexparty_conditions=_to_hexparty_conditions(d.get("hexparty_conditions")),
+        hexparty_action=_to_hexparty_action(d.get("hexparty_action")),
+    )
+
+
+def profile_to_dict(profile: ProfileModel) -> dict[str, object]:
+    raw_runtime_toggle_key = profile.runtime_toggle_key
+    normalized_runtime_toggle_key = normalize_runtime_toggle_trigger(
+        raw_runtime_toggle_key
+    )
+    runtime_toggle_key = normalized_runtime_toggle_key or (
+        str(raw_runtime_toggle_key).strip() if raw_runtime_toggle_key else None
+    )
+    return {
+        "schema_version": PROFILE_SCHEMA_VERSION,
+        "profile": {
+            "name": profile.name,
+            "favorite": bool(profile.favorite),
+            "runtime_toggle_enabled": bool(profile.runtime_toggle_enabled),
+            "runtime_toggle_key": runtime_toggle_key,
+        },
+        "events": [event_to_dict(e) for e in (profile.event_list or [])],
+    }
+
+
+def raw_profile_has_unused_data(data: Mapping[str, object]) -> bool:
+    """True when on-disk JSON contains keys no longer part of the save contract."""
+    root_keys = {str(k) for k in data.keys()}
+    if not root_keys.issubset(_PROFILE_ROOT_KEYS):
+        return True
+    if "schema_version" not in data:
+        return True
+
+    raw_meta = data.get("profile")
+    if raw_meta is None:
+        return False
+    meta = as_object_dict(raw_meta)
+    if meta is None:
+        return True
+    if not set(meta.keys()).issubset(_PROFILE_META_KEYS):
+        return True
+
+    events_raw = data.get("events")
+    if events_raw is None:
+        return False
+    if not isinstance(events_raw, list):
+        return True
+    for event_data in cast(list[object], events_raw):
+        event_dict = as_object_dict(event_data)
+        if event_dict is None:
+            return True
+        if not set(event_dict.keys()).issubset(_EVENT_KEYS):
+            return True
+        held = event_dict.get("held_screenshot")
+        if held is None:
+            continue
+        held_dict = as_object_dict(held)
+        if held_dict is None:
+            return True
+        if not set(held_dict.keys()).issubset(_HELD_SCREENSHOT_KEYS):
+            return True
+    return False
+
+
+def profile_from_dict(d: Mapping[str, object]) -> ProfileModel:
+    if not isinstance(d, dict):
+        raise ValueError(f"Profile root must be an object, got {type(d).__name__}")
+    ignored_invalid_data = False
+    raw_meta: object = d.get("profile") or {}
+    meta = as_object_dict(raw_meta)
+    if meta is None:
+        logger.warning("Ignoring invalid profile metadata: profile must be an object")
+        meta = {}
+        ignored_invalid_data = True
+    events_raw: object = d.get("events") or []
+    if not isinstance(events_raw, list):
+        logger.warning("Ignoring invalid profile events: events must be a list")
+        events_raw = []
+        ignored_invalid_data = True
+    events: list[EventModel] = []
+    for index, event_data in enumerate(cast(list[object], events_raw), start=1):
+        event_dict = as_object_dict(event_data)
+        if event_dict is None:
+            logger.warning(f"Ignoring invalid event #{index}: event must be an object")
+            ignored_invalid_data = True
+            continue
+        try:
+            events.append(event_from_dict(event_dict))
+        except Exception as exc:
+            logger.warning(f"Ignoring invalid event #{index}: {exc}")
+            ignored_invalid_data = True
+    p = ProfileModel(
+        name=_to_str_or_none(meta.get("name")),
+        event_list=events,
+        modification_keys=None,
+        favorite=bool(meta.get("favorite", False)),
+        runtime_toggle_enabled=bool(meta.get("runtime_toggle_enabled", False)),
+        runtime_toggle_key=_to_str_or_none(meta.get("runtime_toggle_key")),
+    )
+    p.load_ignored_invalid_data = ignored_invalid_data
+    ensure_profile_defaults(p)
+    return p

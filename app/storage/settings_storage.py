@@ -88,4 +88,5 @@ def load_user_settings(path: Path = USER_SETTINGS_PATH) -> tuple[UserSettings, b
 def save_user_settings(
     settings: UserSettings, path: Path = USER_SETTINGS_PATH
 ) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, json.dumps(asdict(settings), indent=2))

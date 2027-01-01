@@ -7,8 +7,16 @@ from collections.abc import Callable
 import pynput.keyboard
 import pynput.mouse
 
-ALT_KEYS = (pynput.keyboard.Key.alt_l, pynput.keyboard.Key.alt_r)
-SHIFT_KEYS = (pynput.keyboard.Key.shift_l, pynput.keyboard.Key.shift_r)
+ALT_KEYS = tuple(
+    key
+    for name in ("alt", "alt_l", "alt_r", "alt_gr")
+    if (key := getattr(pynput.keyboard.Key, name, None)) is not None
+)
+SHIFT_KEYS = tuple(
+    key
+    for name in ("shift", "shift_l", "shift_r")
+    if (key := getattr(pynput.keyboard.Key, name, None)) is not None
+)
 
 
 def keyboard_listener(

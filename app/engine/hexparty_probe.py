@@ -16,9 +16,13 @@ from app.domain.hexparty import (
     find_hexparty_in_image,
     hexparty_capture_bounds,
 )
-from app.engine.gauge_probe import grab_rect
-from app.engine.image_frame import ImageFrame
 from app.engine.screen_backend import ScreenBackend, open_screen_backend
+from app.engine.screen_probe import (
+    clamp_rect_to_bounds,
+    frame_rgb_sampler,
+    full_screen_rect,
+    grab_rect,
+)
 
 
 @dataclass(frozen=True)
@@ -39,21 +43,6 @@ class HexPartyProbeResult:
         )
 
 
-def _frame_sampler(
-    frame: ImageFrame, origin_x: int = 0, origin_y: int = 0
-) -> Callable[[int, int], tuple[int, int, int] | None]:
-    w, h = frame.width, frame.height
-
-    def sample(x: int, y: int) -> tuple[int, int, int] | None:
-        rx, ry = x - origin_x, y - origin_y
-        if not (0 <= rx < w and 0 <= ry < h):
-            return None
-        b, g, r = frame.pixel_bgr(rx, ry)
-        return (r, g, b)
-
-    return sample
-
-
 def locate_hexparty_on_screen(
     screen_bounds: Position,
     *,
@@ -62,16 +51,11 @@ def locate_hexparty_on_screen(
     opener: Callable[[list[dict[str, object]]], ScreenBackend] = open_screen_backend,
 ) -> HexPartyProbeResult:
     """주 화면 전체를 1회 캡처해 HexParty 시그니처 마커로 위치와 배율을 자동 탐색한다."""
-    rect = {
-        "left": 0,
-        "top": 0,
-        "width": max(1, int(screen_bounds[0])),
-        "height": max(1, int(screen_bounds[1])),
-    }
+    rect = full_screen_rect(screen_bounds)
     frame = grab_rect(rect, timeout_s=timeout_s, opener=opener)
     if frame is None:
         return HexPartyProbeResult(error="capture")
-    sampler = _frame_sampler(frame)
+    sampler = frame_rgb_sampler(frame)
     found = find_hexparty_in_image(
         frame.width, frame.height, sampler, tolerance=tolerance
     )
@@ -97,18 +81,13 @@ def probe_hexparty_at(
     left, top, width, height = hexparty_capture_bounds(
         top_left, bottom_right, include_power=True
     )
-    if screen_bounds is not None:
-        right = min(screen_bounds[0], left + width)
-        bottom = min(screen_bounds[1], top + height)
-        left, top = max(0, left), max(0, top)
-        width, height = right - left, bottom - top
-    if width < 1 or height < 1:
+    rect = clamp_rect_to_bounds(left, top, left + width, top + height, screen_bounds)
+    if rect is None:
         return HexPartyProbeResult(error="outside")
-    rect = {"left": left, "top": top, "width": width, "height": height}
     frame = grab_rect(rect, timeout_s=timeout_s, opener=opener)
     if frame is None:
         return HexPartyProbeResult(error="capture")
-    sampler = _frame_sampler(frame, left, top)
+    sampler = frame_rgb_sampler(frame, rect["left"], rect["top"])
     snap = decode_hexparty_grid(sampler, top_left, bottom_right, tolerance=tolerance)
     if not snap.valid:
         return HexPartyProbeResult(

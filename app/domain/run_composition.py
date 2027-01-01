@@ -28,11 +28,14 @@ def namespace_event(
     event: EventModel,
     *,
     keep_runtime_toggle_member: bool = True,
+    copy_image: bool = True,
 ) -> EventModel:
     """Clone *event* with profile-scoped name, group, and condition keys."""
     base_name = normalized_event_name(event.event_name) or "Unknown"
     cloned = clone_event(
-        event, event_name=namespaced_token(profile_name, base_name)
+        event,
+        event_name=namespaced_token(profile_name, base_name),
+        copy_image=copy_image,
     )
     group = (event.group_id or "").strip()
     cloned.group_id = namespaced_token(profile_name, group) if group else None
@@ -74,12 +77,14 @@ def namespace_profile_events(
     events: list[EventModel],
     *,
     keep_runtime_toggle_member: bool = True,
+    copy_images: bool = True,
 ) -> list[EventModel]:
     return [
         namespace_event(
             profile_name,
             evt,
             keep_runtime_toggle_member=keep_runtime_toggle_member,
+            copy_image=copy_images,
         )
         for evt in events
     ]
@@ -111,6 +116,7 @@ def compose_run_session(
     *,
     settings: object | None = None,
     os_name: str | None = None,
+    copy_images: bool = True,
 ) -> ComposedRunSession:
     """
     Merge loaded ``(profile_name, profile)`` pairs into one run session.
@@ -154,6 +160,7 @@ def compose_run_session(
                 keep_runtime_toggle_member=bool(
                     profile.runtime_toggle_enabled
                 ),
+                copy_images=copy_images,
             )
         )
 
@@ -178,10 +185,14 @@ def compose_run_session(
     if toggle_sources:
         normalized_keys: list[str] = []
         missing_key_profiles: list[str] = []
+        invalid_key_profiles: list[str] = []
         for name, raw_key in toggle_sources:
-            trigger = normalize_runtime_toggle_trigger(raw_key)
-            if not (raw_key or "").strip() or not trigger:
+            if not (raw_key or "").strip():
                 missing_key_profiles.append(name)
+                continue
+            trigger = normalize_runtime_toggle_trigger(raw_key, os_name=os_name)
+            if not trigger:
+                invalid_key_profiles.append(name)
             else:
                 normalized_keys.append(trigger)
 
@@ -193,10 +204,18 @@ def compose_run_session(
                     profiles=", ".join(missing_key_profiles),
                 )
             )
+        if invalid_key_profiles:
+            errors.append(
+                txt(
+                    "On/off hotkey is invalid in: {profiles}",
+                    "켜고 끄는 단축키가 올바르지 않습니다: {profiles}",
+                    profiles=", ".join(invalid_key_profiles),
+                )
+            )
         unique_keys = sorted(set(normalized_keys))
         if len(unique_keys) > 1:
             detail_parts = [
-                f"{name}={normalize_runtime_toggle_trigger(key) or (key or '—')}"
+                f"{name}={normalize_runtime_toggle_trigger(key, os_name=os_name) or (key or '—')}"
                 for name, key in toggle_sources
             ]
             errors.append(
@@ -220,7 +239,7 @@ def compose_run_session(
             )
             if toggle_errors:
                 errors.extend(toggle_errors)
-            else:
+            elif not errors:
                 runtime_toggle_enabled = True
 
     return ComposedRunSession(

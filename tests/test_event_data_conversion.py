@@ -172,7 +172,6 @@ class TestMouseActionKeys(unittest.TestCase):
                 {},
                 threading.Event(),
             )
-        self.addCleanup(proc.loop.close)
         return proc
 
     def test_macos_mouse_value_goes_to_mouse_injection(self):
@@ -373,19 +372,24 @@ class TestRegionCheckpointGeneration(unittest.TestCase):
 
     def test_checkpoint_color_matches_reference(self):
         """체크포인트 색상이 reference 이미지에서 추출된 실제 값과 일치"""
+        from app.engine.image_frame import ImageFrame
+
         rw, rh = 30, 30
         img_w, img_h = 200, 200
         e = _make_region_event(img_w, img_h, rw, rh)
         events = self.proc._init_event_data([e])
         evt = events[0]
         pts = evt.get("check_points", [])
-        ref_img = evt.get("ref_img")
-        self.assertIsNotNone(ref_img)
+        self.assertNotIn("ref_img", evt)
+        assert e.held_screenshot is not None and e.clicked_position is not None
+        full_img = ImageFrame.from_rgb_image(e.held_screenshot)
+        cx, cy = e.clicked_position
+        base_x, base_y = cx - rw // 2, cy - rh // 2
         for p in pts:
             px, py = p["pos"]
             self.assertEqual(
                 p["color"],
-                ref_img.pixel_bgr(px, py),
+                full_img.pixel_bgr(base_x + px, base_y + py),
                 f"color mismatch at ({px},{py})",
             )
 

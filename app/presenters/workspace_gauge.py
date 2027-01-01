@@ -177,7 +177,8 @@ class WorkspaceGauge(WorkspaceState):
 
     def set_gauge_drop(self, event: EventModel, window_ms: int, cells: int) -> None:
         window_ms = max(GAUGE_DROP_WINDOW_MIN_MS, min(GAUGE_DROP_WINDOW_MAX_MS, int(window_ms)))
-        cells = max(1, min(MAX_GAUGE_CELLS, int(cells)))
+        limit = max(1, min(int(event.gauge_cells), MAX_GAUGE_CELLS))
+        cells = max(1, min(limit, int(cells)))
         if not event.is_gauge() or (window_ms, cells) == (
             event.gauge_drop_window_ms,
             event.gauge_drop_cells,
@@ -219,7 +220,7 @@ class WorkspaceGauge(WorkspaceState):
         return rows
 
     def gauge_condition_candidates(self, event: EventModel) -> list[EventModel]:
-        if event.is_gauge():
+        if event.is_gauge() or event.is_hexparty():
             return []
         gauges = [
             e
@@ -231,7 +232,12 @@ class WorkspaceGauge(WorkspaceState):
     def add_gauge_condition(self, event: EventModel, name: str) -> None:
         """처음 값은 '전체의 1/3 이하'다. 범위·급감은 상세 패널에서 바꾼다."""
         gauge = self._gauge_named(name)
-        if gauge is None or event.is_gauge() or name in event.gauge_conditions:
+        if (
+            gauge is None
+            or event.is_gauge()
+            or event.is_hexparty()
+            or name in event.gauge_conditions
+        ):
             return
         event.gauge_conditions[name] = GaugeCondition(
             max_cells=max(1, int(gauge.gauge_cells) // 3)

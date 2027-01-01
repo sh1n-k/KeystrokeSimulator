@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from collections.abc import Callable
+
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -29,19 +31,44 @@ from app.domain.hexparty import (
 from app.domain.key_codes import KeyCodes
 from app.domain.models import EventModel
 from app.engine.hexparty_probe import HexPartyProbeResult
+from app.presenters.workspace_model import WorkspaceModel
 from app.ui import style, tokens
-from app.ui.workspace_detail_base import DetailPanelBase, section_label
+from app.ui.workspace_detail_base import section_label
 from app.utils.i18n import txt
 
 
-class HexPartySectionMixin(DetailPanelBase):
-    _hp_fold_event: EventModel | None = None
+class HexPartySectionWidget(QWidget):
+    hexparty_probe_done = Signal(object, object)
+
+    def __init__(
+        self,
+        model: WorkspaceModel,
+        *,
+        running_getter: Callable[[], bool],
+        parent: QWidget,
+    ) -> None:
+        super().__init__(parent)
+        self.model = model
+        self.running_getter = running_getter
+        self.current: EventModel | None = None
+        self._syncing = False
+        self._hp_fold_event: EventModel | None = None
+        self._hp_probe_event: EventModel | None = None
+        self._hp_probe_pending = False
+        self._hp_hidden_window: QWidget | None = None
+        self.hexparty_probe_done.connect(self._show_hexparty_probe)
+
+        self.hexparty_fold_box = QWidget(parent)
+        self._build_hexparty_fold(self.hexparty_fold_box)
+
+        self.hexparty_box = QWidget(parent)
+        self._build_hexparty_source(self.hexparty_box)
 
     def _build_hexparty_source(self, parent: QWidget) -> None:
         box = QVBoxLayout(parent)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(tokens.SPACE_1)
-        box.addWidget(section_label("HexParty"))
+        box.addWidget(section_label("HexParty", parent))
 
         self.lbl_hp_bounds = QLabel(parent)
         style.caption(self.lbl_hp_bounds)
@@ -67,7 +94,8 @@ class HexPartySectionMixin(DetailPanelBase):
 
         box.addWidget(
             section_label(
-                txt("Shared target keys (target → skill mode)", "공용 타겟 키 (타겟→스킬 방식)")
+                txt("Shared target keys (target → skill mode)", "공용 타겟 키 (타겟→스킬 방식)"),
+                parent,
             )
         )
         form = QFormLayout()
@@ -86,6 +114,7 @@ class HexPartySectionMixin(DetailPanelBase):
             form.addRow(unit_label(unit), combo)
 
         self.spin_hp_delay = QSpinBox(parent)
+        self.spin_hp_delay.setKeyboardTracking(False)
         self.spin_hp_delay.setRange(0, 1000)
         self.spin_hp_delay.setSingleStep(10)
         self.spin_hp_delay.setSuffix(" ms")
@@ -109,12 +138,10 @@ class HexPartySectionMixin(DetailPanelBase):
         body.setContentsMargins(tokens.SPACE_2, 0, 0, 0)
         body.setSpacing(tokens.SPACE_1)
 
-        # --- conditions ---
         self.hp_cond_section = QWidget(self.hp_fold_body)
         self._build_hexparty_conditions(self.hp_cond_section)
         body.addWidget(self.hp_cond_section)
 
-        # --- dynamic action ---
         self.hp_action_section = QWidget(self.hp_fold_body)
         self._build_hexparty_action(self.hp_action_section)
         body.addWidget(self.hp_action_section)
@@ -126,7 +153,7 @@ class HexPartySectionMixin(DetailPanelBase):
         box = QVBoxLayout(parent)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(tokens.SPACE_1)
-        box.addWidget(section_label(txt("Conditions", "조건")))
+        box.addWidget(section_label(txt("Conditions", "조건"), parent))
 
         self.hp_cond_list_box = QVBoxLayout()
         self.hp_cond_list_box.setContentsMargins(0, 0, 0, 0)
@@ -146,10 +173,9 @@ class HexPartySectionMixin(DetailPanelBase):
             ("party_count", txt("Party ≥N", "파티 N명+")),
         ):
             self.combo_hp_cond_target.addItem(label, val)
-        self.combo_hp_cond_target.currentIndexChanged.connect(
-            self._sync_hp_cond_inputs
-        )
+        self.combo_hp_cond_target.currentIndexChanged.connect(self._sync_hp_cond_inputs)
         self.spin_hp_cond_count = QSpinBox(parent)
+        self.spin_hp_cond_count.setKeyboardTracking(False)
         self.spin_hp_cond_count.setRange(1, 5)
         self.spin_hp_cond_count.setValue(3)
         self.spin_hp_cond_count.setPrefix("≥")
@@ -165,11 +191,13 @@ class HexPartySectionMixin(DetailPanelBase):
 
         add_row2 = QHBoxLayout()
         self.spin_hp_cond_min = QSpinBox(parent)
+        self.spin_hp_cond_min.setKeyboardTracking(False)
         self.spin_hp_cond_min.setRange(-1, 100)
         self.spin_hp_cond_min.setSingleStep(5)
         self.spin_hp_cond_min.setSpecialValueText(txt("min", "최소"))
         self.spin_hp_cond_min.setValue(-1)
         self.spin_hp_cond_max = QSpinBox(parent)
+        self.spin_hp_cond_max.setKeyboardTracking(False)
         self.spin_hp_cond_max.setRange(-1, 100)
         self.spin_hp_cond_max.setSingleStep(5)
         self.spin_hp_cond_max.setSpecialValueText(txt("max", "최대"))
@@ -178,10 +206,9 @@ class HexPartySectionMixin(DetailPanelBase):
         self.combo_hp_cond_delta.addItem(txt("No delta", "변화 없음"), "")
         self.combo_hp_cond_delta.addItem(txt("Drop", "급감"), "drop")
         self.combo_hp_cond_delta.addItem(txt("Rise", "급증"), "rise")
-        self.combo_hp_cond_delta.currentIndexChanged.connect(
-            self._sync_hp_cond_inputs
-        )
+        self.combo_hp_cond_delta.currentIndexChanged.connect(self._sync_hp_cond_inputs)
         self.spin_hp_cond_delta_pct = QSpinBox(parent)
+        self.spin_hp_cond_delta_pct.setKeyboardTracking(False)
         self.spin_hp_cond_delta_pct.setRange(5, 100)
         self.spin_hp_cond_delta_pct.setSingleStep(5)
         self.spin_hp_cond_delta_pct.setValue(20)
@@ -201,7 +228,7 @@ class HexPartySectionMixin(DetailPanelBase):
         box = QVBoxLayout(parent)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(tokens.SPACE_1)
-        box.addWidget(section_label(txt("Dynamic target", "동적 대상 선택")))
+        box.addWidget(section_label(txt("Dynamic target", "동적 대상 선택"), parent))
 
         self.chk_hp_action = QCheckBox(
             txt("Pick party member dynamically", "파티원 중 조건에 맞는 대상 자동 선택"),
@@ -229,12 +256,14 @@ class HexPartySectionMixin(DetailPanelBase):
 
         range_row = QHBoxLayout()
         self.spin_hp_act_min = QSpinBox(self.hp_action_body)
+        self.spin_hp_act_min.setKeyboardTracking(False)
         self.spin_hp_act_min.setRange(-1, 100)
         self.spin_hp_act_min.setSingleStep(5)
         self.spin_hp_act_min.setSpecialValueText(txt("min", "최소"))
         self.spin_hp_act_min.setValue(-1)
         self.spin_hp_act_min.valueChanged.connect(self._on_hp_action_changed)
         self.spin_hp_act_max = QSpinBox(self.hp_action_body)
+        self.spin_hp_act_max.setKeyboardTracking(False)
         self.spin_hp_act_max.setRange(-1, 100)
         self.spin_hp_act_max.setSingleStep(5)
         self.spin_hp_act_max.setSpecialValueText(txt("max", "최대"))
@@ -251,12 +280,14 @@ class HexPartySectionMixin(DetailPanelBase):
         self.combo_hp_act_delta.addItem(txt("Rise", "급증"), "rise")
         self.combo_hp_act_delta.activated.connect(self._on_hp_action_changed)
         self.spin_hp_act_delta_pct = QSpinBox(self.hp_action_body)
+        self.spin_hp_act_delta_pct.setKeyboardTracking(False)
         self.spin_hp_act_delta_pct.setRange(5, 100)
         self.spin_hp_act_delta_pct.setSingleStep(5)
         self.spin_hp_act_delta_pct.setValue(20)
         self.spin_hp_act_delta_pct.setSuffix("%")
         self.spin_hp_act_delta_pct.valueChanged.connect(self._on_hp_action_changed)
         self.spin_hp_act_window = QSpinBox(self.hp_action_body)
+        self.spin_hp_act_window.setKeyboardTracking(False)
         self.spin_hp_act_window.setRange(100, 10000)
         self.spin_hp_act_window.setSingleStep(100)
         self.spin_hp_act_window.setValue(1000)
@@ -274,6 +305,7 @@ class HexPartySectionMixin(DetailPanelBase):
         form.addRow(txt("Priority", "선택 기준"), self.combo_hp_act_select)
 
         self.spin_hp_act_tank_weight = QSpinBox(self.hp_action_body)
+        self.spin_hp_act_tank_weight.setKeyboardTracking(False)
         self.spin_hp_act_tank_weight.setRange(0, HEXPARTY_MAX_TANK_WEIGHT_PCT)
         self.spin_hp_act_tank_weight.setSingleStep(5)
         self.spin_hp_act_tank_weight.setSuffix("%")
@@ -281,6 +313,7 @@ class HexPartySectionMixin(DetailPanelBase):
         form.addRow(txt("Tank weight", "탱커 가중치"), self.spin_hp_act_tank_weight)
 
         self.spin_hp_act_unit_cd = QSpinBox(self.hp_action_body)
+        self.spin_hp_act_unit_cd.setKeyboardTracking(False)
         self.spin_hp_act_unit_cd.setRange(0, 60000)
         self.spin_hp_act_unit_cd.setSingleStep(500)
         self.spin_hp_act_unit_cd.setSpecialValueText(txt("None", "없음"))
@@ -321,6 +354,20 @@ class HexPartySectionMixin(DetailPanelBase):
         form.addRow(self.hp_unit_keys_widget)
         box.addWidget(self.hp_action_body)
 
+    # ── public interface ───────────────────────────────────────────────
+
+    def refresh(self, event: EventModel | None) -> None:
+        self.current = event
+        if event is None:
+            self.hexparty_box.hide()
+            self.hexparty_fold_box.hide()
+            return
+        self._syncing = True
+        try:
+            self._refresh_hexparty(event)
+        finally:
+            self._syncing = False
+
     # ── refresh ────────────────────────────────────────────────────────
 
     def _sync_hp_cond_inputs(self, *_args: object) -> None:
@@ -347,16 +394,20 @@ class HexPartySectionMixin(DetailPanelBase):
         if self.current is not None:
             self._update_hp_fold_label(self.current)
 
-    def _refresh_hexparty(self) -> None:
-        event = self.current
-        if event is None:
-            return
+    def _refresh_hexparty(self, event: EventModel) -> None:
         is_hp = event.is_hexparty()
         sources = self.model.hexparty_sources()
         multi_sources = len(sources) > 1
 
         self.hexparty_box.setVisible(is_hp)
         if is_hp:
+            if self._hp_probe_event is not event:
+                self._hp_probe_event = event
+                self.lbl_hp_probe.clear()
+                self.lbl_hp_probe.hide()
+            busy = self._hp_probe_pending
+            running = bool(self.running_getter())
+            self.btn_hp_locate.setEnabled(not running and not busy)
             if (
                 event.latest_position is not None
                 and event.clicked_position is not None
@@ -375,7 +426,7 @@ class HexPartySectionMixin(DetailPanelBase):
                         y2=y2,
                     )
                 )
-                self.btn_hp_probe.setEnabled(True)
+                self.btn_hp_probe.setEnabled(not running and not busy)
             else:
                 self.lbl_hp_bounds.setText(
                     txt(
@@ -397,7 +448,6 @@ class HexPartySectionMixin(DetailPanelBase):
         if not show_fold:
             return
 
-        # 이벤트가 바뀌면 설정이 있을 때만 자동 펼침, 없으면 기본 접힘.
         if self._hp_fold_event is not event:
             self._hp_fold_event = event
             has_any = bool(event.hexparty_conditions) or (
@@ -406,7 +456,6 @@ class HexPartySectionMixin(DetailPanelBase):
             self.btn_hp_fold.setChecked(has_any)
         self._update_hp_fold_label(event)
 
-        # --- conditions ---
         self.combo_hp_cond_source.clear()
         self.combo_hp_cond_source.addItems(sources)
         self.combo_hp_cond_source.setVisible(multi_sources)
@@ -432,7 +481,6 @@ class HexPartySectionMixin(DetailPanelBase):
             self.hp_cond_list_box.addWidget(row_w)
         self._sync_hp_cond_inputs()
 
-        # --- dynamic action ---
         show_action = bool(event.execute_action)
         self.hp_action_section.setVisible(show_action)
         if show_action:
@@ -462,9 +510,11 @@ class HexPartySectionMixin(DetailPanelBase):
                 self.spin_hp_act_window.setValue(action.delta_window_ms)
                 self._set_combo_data(self.combo_hp_act_select, action.select_by)
                 self.spin_hp_act_tank_weight.setValue(action.tank_weight_pct)
-                self.spin_hp_act_unit_cd.setValue(action.unit_cooldown_ms)
+                self.spin_hp_act_unit_cd.setValue(int(action.unit_cooldown_ms))
                 self._set_combo_data(self.combo_hp_act_binding, action.binding_mode)
-                self.hp_unit_keys_widget.setVisible(action.binding_mode == "unit_keys")
+                self.hp_unit_keys_widget.setVisible(
+                    action.binding_mode == "unit_keys"
+                )
                 uk_map = action.unit_key_map()
                 for unit, combo in self.hp_action_unit_combos.items():
                     ci = combo.findText(uk_map.get(unit, ""))
@@ -480,20 +530,31 @@ class HexPartySectionMixin(DetailPanelBase):
 
     def _on_hp_locate(self) -> None:
         event = self.current
-        if event is None or not event.is_hexparty() or self.running_getter():
+        if (
+            event is None
+            or not event.is_hexparty()
+            or self.running_getter()
+            or self._hp_probe_pending
+        ):
             return
+        self._hp_probe_pending = True
+        self.btn_hp_locate.setEnabled(False)
+        self.btn_hp_probe.setEnabled(False)
         self.lbl_hp_probe.setText(txt("Scanning screen…", "화면에서 HexParty 찾는 중…"))
         self.lbl_hp_probe.show()
 
+        def _emit(res: HexPartyProbeResult) -> None:
+            try:
+                self.hexparty_probe_done.emit((event, "locate"), res)
+            except RuntimeError:
+                pass
+
         def _start() -> None:
-            self.model.locate_hexparty(
-                event,
-                lambda res: self.hexparty_probe_done.emit((event, "locate"), res),
-            )
+            self.model.locate_hexparty(event, _emit)
 
         window = self.window()
         if window.isVisible():
-            self._hp_hidden_window: QWidget | None = window
+            self._hp_hidden_window = window
             window.hide()
             QTimer.singleShot(150, self, _start)
         else:
@@ -502,32 +563,71 @@ class HexPartySectionMixin(DetailPanelBase):
 
     def _on_hp_probe(self) -> None:
         event = self.current
-        if event is None or not event.is_hexparty() or self.running_getter():
+        if (
+            event is None
+            or not event.is_hexparty()
+            or self.running_getter()
+            or self._hp_probe_pending
+        ):
             return
+        self._hp_probe_pending = True
+        self.btn_hp_locate.setEnabled(False)
+        self.btn_hp_probe.setEnabled(False)
         self.lbl_hp_probe.setText(txt("Verifying…", "확인 중…"))
         self.lbl_hp_probe.show()
-        self.model.probe_hexparty(
-            event, lambda res, e=event: self.hexparty_probe_done.emit((e, "probe"), res)
-        )
+
+        def _emit(res: HexPartyProbeResult) -> None:
+            try:
+                self.hexparty_probe_done.emit((event, "probe"), res)
+            except RuntimeError:
+                pass
+
+        self.model.probe_hexparty(event, _emit)
 
     def _show_hexparty_probe(
         self, payload: tuple[EventModel, str], result: HexPartyProbeResult
     ) -> None:
-        hidden = getattr(self, "_hp_hidden_window", None)
+        self._hp_probe_pending = False
+        hidden = self._hp_hidden_window
         if hidden is not None:
             self._hp_hidden_window = None
-            hidden.show()
-            hidden.raise_()
-            hidden.activateWindow()
+            is_open = getattr(hidden, "is_open", None)
+            if not callable(is_open) or is_open():
+                hidden.show()
+                hidden.raise_()
+                hidden.activateWindow()
+        running = bool(self.running_getter())
+        self.btn_hp_locate.setEnabled(not running)
         event, mode = payload
         if event is not self.current:
             return
+        has_bounds = (
+            event.latest_position is not None
+            and event.clicked_position is not None
+            and event.hexparty_end_position is not None
+        )
+        self.btn_hp_probe.setEnabled(not running and has_bounds)
         if not result.ok or result.snapshot is None:
-            msg = (
-                txt("HexParty not found on screen.", "화면에서 HexParty를 찾지 못했습니다.")
-                if result.error == "not_found"
-                else txt("Sync marker did not match.", "동기화 마커가 일치하지 않습니다.")
-            )
+            if result.error == "not_found":
+                msg = txt(
+                    "HexParty not found on screen.",
+                    "화면에서 HexParty를 찾지 못했습니다.",
+                )
+            elif result.error == "capture":
+                msg = txt(
+                    "Couldn't read the screen (screen recording permission?).",
+                    "화면을 읽지 못했습니다(화면 기록 권한을 확인하세요).",
+                )
+            elif result.error == "outside":
+                msg = txt(
+                    "The HexParty area is outside the screen.",
+                    "HexParty 영역이 화면 밖에 있습니다.",
+                )
+            else:
+                msg = txt(
+                    "Sync marker did not match.",
+                    "동기화 마커가 일치하지 않습니다.",
+                )
             self.lbl_hp_probe.setText(msg)
             self.lbl_hp_probe.show()
             return

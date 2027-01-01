@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import json
 import platform
 import time
 from functools import cached_property
@@ -41,7 +40,11 @@ from app.storage.modkey_sets_storage import (
     default_modification_keys,
     get_modkey_set,
 )
-from app.storage.profile_storage import list_profile_names, load_profile
+from app.storage.profile_storage import (
+    list_profile_names,
+    load_profile,
+    load_profile_checked,
+)
 from app.storage.run_sets_storage import (
     CURRENT_RUN_SET_ID,
     get_run_set,
@@ -52,6 +55,8 @@ from app.storage.settings_storage import (
     save_user_settings,
 )
 from app.utils.i18n import normalize_language, set_language, txt
+
+_DEFAULT_LOAD_PROFILE = load_profile
 
 
 class RunController(RunReadinessMixin):
@@ -146,28 +151,11 @@ class RunController(RunReadinessMixin):
         profiles_dir = Path(self.profiles_dir)
         for name in names:
             jpath = profiles_dir / f"{name}.json"
-            # When the file is on disk, fail closed on corrupt/non-object JSON so a
-            # broken run-set member is not silently treated as an empty profile.
-            # (Unit tests that mock load_profile without files skip this gate.)
-            if jpath.is_file():
-                try:
-                    raw: object = json.loads(jpath.read_text(encoding="utf-8"))
-                    if not isinstance(raw, dict):
-                        raise ValueError(
-                            f"Profile root must be an object, got {type(raw).__name__}"
-                        )
-                except Exception as exc:
-                    load_errors.append(
-                        txt(
-                            "Profile '{profile}' could not be loaded: {error}",
-                            "프로필 '{profile}'을(를) 불러오지 못했습니다: {error}",
-                            profile=name,
-                            error=exc,
-                        )
-                    )
-                    continue
             try:
-                profile = load_profile(profiles_dir, name, migrate=migrate)
+                if load_profile is _DEFAULT_LOAD_PROFILE and jpath.is_file():
+                    profile = load_profile_checked(profiles_dir, name, migrate=migrate)
+                else:
+                    profile = load_profile(profiles_dir, name, migrate=migrate)
             except Exception as exc:
                 load_errors.append(
                     txt(
@@ -182,17 +170,21 @@ class RunController(RunReadinessMixin):
         return loaded, load_errors
 
     def compose_selected_run(
-        self, *, migrate: bool
+        self,
+        *,
+        migrate: bool,
+        copy_images: bool = True,
+        names: list[str] | None = None,
     ) -> tuple[ComposedRunSession | None, list[str]]:
-        names = self.run_profile_names()
-        if not names:
+        run_names = self.run_profile_names() if names is None else names
+        if not run_names:
             return None, [
                 txt(
                     "Select at least one profile to run.",
                     "실행할 프로필을 하나 이상 선택하세요.",
                 )
             ]
-        loaded, load_errors = self.load_profiles_for_run(names, migrate=migrate)
+        loaded, load_errors = self.load_profiles_for_run(run_names, migrate=migrate)
         if load_errors and not loaded:
             return None, load_errors
         if not loaded:
@@ -203,7 +195,10 @@ class RunController(RunReadinessMixin):
                 )
             ]
         session = compose_run_session(
-            loaded, settings=self.settings, os_name=platform.system()
+            loaded,
+            settings=self.settings,
+            os_name=platform.system(),
+            copy_images=copy_images,
         )
         errors = list(load_errors) + list(session.errors)
         if errors:
@@ -269,10 +264,11 @@ class RunController(RunReadinessMixin):
         # 대상 앱을 재시작했으면 PID가 바뀌었으니 목록을 다시 읽어 따라간다.
         self.host.refresh_processes()
         process = self.host.selection().process
-        if not (process and "(" in process and self.run_profile_names()):
+        run_names = self.run_profile_names()
+        if not (process and "(" in process and run_names):
             return False
 
-        session, compose_errors = self.compose_selected_run(migrate=True)
+        session, compose_errors = self.compose_selected_run(migrate=True, names=run_names)
         if compose_errors or session is None:
             return False
 
@@ -293,17 +289,22 @@ class RunController(RunReadinessMixin):
             mod_keys = default_modification_keys()
 
         self.terminate_event.clear()
-        self.keystroke_processor = KeystrokeProcessor(
-            self,
-            process,
-            events,
-            mod_keys,
-            self.terminate_event,
-            on_target_lost=self.report_target_process_lost,
-            on_gauge_values=self.report_gauge_values,
-            on_hexparty_values=self.report_hexparty_values,
-            on_key_pressed=self.report_key_pressed,
-        )
+        try:
+            self.keystroke_processor = KeystrokeProcessor(
+                self,
+                process,
+                events,
+                mod_keys,
+                self.terminate_event,
+                on_target_lost=self.report_target_process_lost,
+                on_gauge_values=self.report_gauge_values,
+                on_hexparty_values=self.report_hexparty_values,
+                on_key_pressed=self.report_key_pressed,
+            )
+        except Exception:
+            self.keystroke_processor = None
+            self.reset_runtime_toggle_session()
+            raise
         if not self.keystroke_processor.event_data_list:
             self.keystroke_processor = None
             self.reset_runtime_toggle_session()
@@ -316,7 +317,7 @@ class RunController(RunReadinessMixin):
 
         self.input.run_pid = selected_process_pid(process)
         self.recent_inputs = []
-        self.recent_inputs_show_profile = len(self.run_profile_names()) > 1
+        self.recent_inputs_show_profile = len(run_names) > 1
         self.host.on_recent_inputs_changed()
         self.keystroke_processor.start()
         self.save_state()
@@ -387,7 +388,7 @@ class RunController(RunReadinessMixin):
         processor.pid = new_pid
         self.input.run_pid = new_pid
 
-    def stop_simulation(self) -> None:
+    def stop_simulation(self, *, shutting_down: bool = False) -> None:
         if self.keystroke_processor:
             safe_call(self.keystroke_processor.stop)
             self.keystroke_processor = None
@@ -395,6 +396,8 @@ class RunController(RunReadinessMixin):
         self.reset_runtime_toggle_session()
         self.gauge_text = ""
         self.hexparty_text = ""
+        if shutting_down:
+            return
         if platform.system() != "Darwin" or not self.settings.toggle_start_stop_mac:
             self.input.setup_event_handlers()
 
@@ -436,7 +439,8 @@ class RunController(RunReadinessMixin):
         )
 
     def shutdown(self) -> None:
+        self.is_running = False
         self.terminate_event.set()
-        safe_call(self.stop_simulation)
+        safe_call(self.stop_simulation, shutting_down=True)
         safe_call(self.save_state)
         safe_call(self.input.unbind_events)

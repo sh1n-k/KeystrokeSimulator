@@ -60,6 +60,7 @@ _SCK_CLASSES: dict[str, Any] = {}
 # 실행 루프와 편집기가 동시에 첫 스트림을 열면 ObjC 클래스가 중복 정의된다.
 _SCK_CLASSES_LOCK = threading.Lock()
 _WARNED: set[str] = set()
+_WARNED_LOCK = threading.Lock()
 
 MssGrabStrategy = Literal["per_group", "union_crop"]
 
@@ -264,9 +265,10 @@ def _framework(name: str) -> Any:
 
 
 def _warn_once(key: str, message: str) -> None:
-    if key in _WARNED:
-        return
-    _WARNED.add(key)
+    with _WARNED_LOCK:
+        if key in _WARNED:
+            return
+        _WARNED.add(key)
     logger.warning(message)
 
 
@@ -455,12 +457,13 @@ def _wait_shareable(timeout: float) -> Any:
     box: dict[str, Any] = {}
 
     def done(content: Any, error: Any) -> None:
-        box["content"] = content
         box["error"] = error
+        box["content"] = content
+        box["done"] = True
 
     sck.SCShareableContent.getShareableContentWithCompletionHandler_(done)
     deadline = time.perf_counter() + timeout
-    while "content" not in box and time.perf_counter() < deadline:
+    while "done" not in box and time.perf_counter() < deadline:
         _pump(0.05)
     if box.get("error"):
         raise RuntimeError(str(box["error"]))
@@ -510,7 +513,8 @@ class MacStreamBackend:
     def open(self) -> None:
         self._closed = False
         # 진단 경고는 실행 단위로 다시 볼 수 있어야 한다.
-        _WARNED.clear()
+        with _WARNED_LOCK:
+            _WARNED.clear()
         with self.lock:
             self._dead = False
             self._replace_buffer_locked(None)
@@ -537,6 +541,8 @@ class MacStreamBackend:
             return
         self._closed = True
         self._stop.set()
+        with self.lock:
+            self._dead = True
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=2.0)
@@ -573,8 +579,8 @@ class MacStreamBackend:
         quartz: Any = _framework("Quartz")
         quartz.CVPixelBufferRetain(buffer)
         with self.lock:
-            if self._dead:
-                # 사망 처리 뒤 늦게 도착한 프레임. 보관하면 죽은 백엔드가
+            if self._dead or self._closed:
+                # 사망·종료 처리 뒤 늦게 도착한 프레임. 보관하면 죽은 백엔드가
                 # 화면을 들고 있는 상태가 된다.
                 quartz.CVPixelBufferRelease(buffer)
                 return
@@ -588,7 +594,9 @@ class MacStreamBackend:
         if old is not None:
             _framework("Quartz").CVPixelBufferRelease(old)
 
-    def drop_frame(self, *, fault: bool) -> None:
+    def drop_frame(
+        self, *, fault: bool, expected_buffer: Any = None
+    ) -> None:
         """현재 프레임을 버리고, 언제까지 못 받으면 사망으로 볼지 기한을 건다.
 
         잠금 화면·슬립(fault=False)은 스스로 복구되므로 훨씬 긴 기한을 준다.
@@ -598,6 +606,8 @@ class MacStreamBackend:
         """
         now = time.perf_counter()
         with self.lock:
+            if expected_buffer is not None and self.buffer is not expected_buffer:
+                return
             self._replace_buffer_locked(None)
             if fault:
                 if self.frame_gap != _GAP_FAULT:
@@ -638,8 +648,9 @@ class MacStreamBackend:
             quartz.CVPixelBufferRelease(buffer)
         if frames is None:
             # 프레임이 실려 왔는데 쓸 수 없다. 그대로 두면 옛 화면 기준으로
-            # 키가 나가므로 버리고 기한을 건다.
-            self.drop_frame(fault=True)
+            # 키가 나가므로 버리고 기한을 건다. 단, 복사 중에 더 새 프레임이
+            # 도착했으면 그 유효 프레임은 남겨 둔다.
+            self.drop_frame(fault=True, expected_buffer=buffer)
             return [None] * len(groups)
         return frames
 
@@ -647,8 +658,7 @@ class MacStreamBackend:
         try:
             self._start_stream()
             self._ready.set()
-            while not self._stop.wait(0.25):
-                continue
+            self._stop.wait()
         except Exception as exc:
             self._error = str(exc)
             self._ready.set()
@@ -705,6 +715,7 @@ class MacStreamBackend:
         stream = sck.SCStream.alloc().initWithFilter_configuration_delegate_(
             filt, cfg, delegate
         )
+        self._stream = stream
         ok, error = stream.addStreamOutput_type_sampleHandlerQueue_error_(
             output, sck.SCStreamOutputTypeScreen, None, None
         )

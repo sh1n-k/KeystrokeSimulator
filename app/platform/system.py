@@ -39,8 +39,8 @@ class ResponsivenessActivity:
     def begin(self) -> None:
         if not IS_MAC:
             return
-        self._depth += 1
         if self._activity is not None:
+            self._depth += 1
             return
         try:
             appkit = _platform_module("AppKit")
@@ -54,6 +54,7 @@ class ResponsivenessActivity:
                 options,
                 "KeystrokeSimulator hotkey responsiveness",
             )
+            self._depth += 1
         except Exception as exc:
             logger.debug(f"Failed to begin responsiveness activity: {exc}")
             self._activity = None
@@ -90,18 +91,24 @@ def set_windows_app_user_model_id(app_id: str) -> None:
         logger.debug(f"Failed to set AppUserModelID: {exc}")
 
 
+_win_dpi_awareness_set = False
+
+
 class MonitorUtils:
     @staticmethod
     def get_primary_size() -> tuple[int, int]:
         if IS_MAC:
-            appkit = _platform_module("AppKit")
-            frame = appkit.NSScreen.screens()[0].frame()
-            return int(frame.size.width), int(frame.size.height)
+            quartz = _platform_module("Quartz")
+            bounds = quartz.CGDisplayBounds(quartz.CGMainDisplayID())
+            return int(bounds.size.width), int(bounds.size.height)
         if IS_WIN:
-            try:
-                windows_windll().shcore.SetProcessDpiAwareness(2)
-            except OSError:
-                pass
+            global _win_dpi_awareness_set
+            if not _win_dpi_awareness_set:
+                try:
+                    windows_windll().shcore.SetProcessDpiAwareness(2)
+                except OSError:
+                    pass
+                _win_dpi_awareness_set = True
             win32api = _platform_module("win32api")
             return win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
         raise RuntimeError(f"Unsupported platform: {OS_NAME}")
@@ -200,7 +207,9 @@ class ProcessCollector:
                             title = win32gui.GetWindowText(hwnd)
                         finally:
                             win32api.CloseHandle(h)
-                        procs[pid] = os.path.basename(str(module_path)).split(".")[0]
+                        procs[pid] = os.path.splitext(
+                            os.path.basename(str(module_path))
+                        )[0]
                         wins[pid] = [title]
                     except Exception as exc:
                         logger.debug(f"Window process lookup failed for pid {pid}: {exc}")
@@ -231,6 +240,8 @@ class ProcessUtils:
                 return True
             finally:
                 win32api.CloseHandle(handle)
+        if pid <= 0:
+            return False
         try:
             os.kill(pid, 0)
         except ProcessLookupError:

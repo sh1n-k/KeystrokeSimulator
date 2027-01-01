@@ -166,6 +166,8 @@ class RunInputController:
         self.runtime_toggle_mouse_listener = None
 
         self.ctrl_check_active = False
+        self.alt_pressed = False
+        self.shift_pressed = False
         self._mac_hotkey_tap_listener = None
         self._mac_key_poll_listener = None
 
@@ -321,8 +323,8 @@ class RunInputController:
 
         key = self._owner.start_stop_key()
         if (key == "W_UP" and dy > 0) or (key == "W_DN" and dy < 0):
+            self.latest_scroll_time = curr_time
             self._owner.toggle_start_stop()
-        self.latest_scroll_time = curr_time
 
     def _runtime_toggle_trigger_ready(self, current_time: float) -> bool:
         return (

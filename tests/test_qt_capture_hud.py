@@ -552,6 +552,21 @@ class TestOpenQuickCapture(HudTestCase):
         parent.update_ui.assert_called_once()  # type: ignore[attr-defined]
         self.assertTrue((self.profiles / "Quick.json").exists())
 
+    def test_retranslate_updates_capture_hud_labels(self):
+        from app.utils.i18n import set_language
+
+        set_language("en")
+        parent = self.make_parent()
+        with patch("app.engine.capture_session.ScreenshotCapturer", FakeCapturer):
+            open_quick_capture(parent)
+            hud = parent.quick_hud  # type: ignore[attr-defined]
+            self.assertEqual(hud.btn_recapture.text(), "Recapture")
+            set_language("ko")
+            hud.retranslate()
+            self.assertEqual(hud.btn_recapture.text(), "다시 캡처")
+            hud.close()
+        set_language("en")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

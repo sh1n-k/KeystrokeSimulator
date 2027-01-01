@@ -207,6 +207,32 @@ class TestComposeRunSession(unittest.TestCase):
         rot_extra = next(e for e in session.events if e.event_name == "Rot/Extra")
         self.assertTrue(rot_extra.runtime_toggle_member)
 
+    def test_invalid_toggle_key_distinguished_and_disables_toggle(self) -> None:
+        good = ProfileModel(
+            event_list=[
+                EventModel(
+                    event_name="Extra",
+                    use_event=True,
+                    key_to_enter="B",
+                    runtime_toggle_member=True,
+                ),
+            ],
+            runtime_toggle_enabled=True,
+            runtime_toggle_key="F6",
+        )
+        bad = ProfileModel(
+            event_list=[EventModel(event_name="Base", use_event=True, key_to_enter="A")],
+            runtime_toggle_enabled=True,
+            runtime_toggle_key="F13",
+        )
+        session = compose_run_session([("Good", good), ("Bad", bad)], os_name="Darwin")
+        self.assertFalse(session.ok)
+        self.assertFalse(session.runtime_toggle_enabled)
+        self.assertTrue(
+            any("invalid" in e.lower() or "올바르지" in e for e in session.errors),
+            session.errors,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

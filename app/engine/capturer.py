@@ -26,6 +26,7 @@ class ScreenshotCapturer:
         self.current_position: tuple[int, int] = (0, 0)
 
         self.capturing: Event = Event()
+        self._stop_event: Event | None = None
         self.capture_thread: Thread | None = None
         self.screenshot_callback: Callable[[tuple[int, int], Image.Image], None] | None = None
         self._last_capture_signature: tuple[tuple[int, int], int, int] | None = None
@@ -56,14 +57,21 @@ class ScreenshotCapturer:
         self.current_position = position
 
     def start_capture(self) -> None:
+        stop_event = Event()
+        self._stop_event = stop_event
         self.capturing.set()
         self._last_capture_signature = None
         self._idle_cycles = 0
-        self.capture_thread = Thread(target=self.capture_screenshot, daemon=True)
+        self.capture_thread = Thread(
+            target=self.capture_screenshot, args=(stop_event,), daemon=True
+        )
         self.capture_thread.start()
 
     def stop_capture(self) -> None:
         self.capturing.clear()
+        stop_event = self._stop_event
+        if stop_event is not None:
+            stop_event.set()
 
     def _screen_group(self) -> dict[str, object]:
         return {
@@ -89,7 +97,7 @@ class ScreenshotCapturer:
             "events": [],
         }
 
-    def capture_screenshot(self) -> None:
+    def capture_screenshot(self, stop_event: Event | None = None) -> None:
         # 실행 루프와 같은 백엔드로 찍는다. 경로가 다르면 여기서 고른 기준색이
         # 실행 중에는 픽셀값이 달라 맞지 않는다.
         backend: ScreenBackend = open_screen_backend(
@@ -97,7 +105,7 @@ class ScreenshotCapturer:
         )
         last_retry = 0.0  # 죽은 채로 시작하면 곧바로 다시 열어본다
         try:
-            while self.capturing.is_set():
+            while (stop_event is None or not stop_event.is_set()) and self.capturing.is_set():
                 try:
                     position = self.get_current_mouse_position()
                     callback = self.screenshot_callback
@@ -122,10 +130,16 @@ class ScreenshotCapturer:
                                 # 캡처 스레드를 끝낸다.
                                 logger.error(f"Event windows has been destroyed: {e}")
                                 self.capturing.clear()
+                                if stop_event is not None:
+                                    stop_event.set()
                                 break
                 except Exception as e:
                     logger.error(f"Preview capture failed: {e}")
-                time.sleep(_POLL_ACTIVE_S if self._idle_cycles == 0 else _POLL_IDLE_S)
+                delay = _POLL_ACTIVE_S if self._idle_cycles == 0 else _POLL_IDLE_S
+                if stop_event is not None:
+                    stop_event.wait(delay)
+                else:
+                    time.sleep(delay)
         finally:
             backend.close()
 

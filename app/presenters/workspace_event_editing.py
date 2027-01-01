@@ -152,7 +152,9 @@ class WorkspaceEventEditing(WorkspaceState):
                 return
             if (
                 event.is_gauge()
+                or event.is_hexparty()
                 or self._gauge_named(name) is not None
+                or self._hexparty_named(name) is not None
                 or event.event_name == name
                 or condition_cycle_if_added(self.profile.event_list, event, name)
             ):

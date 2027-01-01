@@ -1408,5 +1408,49 @@ class TestRecentInputs(unittest.TestCase):
         )
 
 
+class TestAuditRunControllerRegressions(unittest.TestCase):
+    def test_shutdown_clears_is_running_and_does_not_respawn_listeners(self):
+        app = _make_app_stub()
+        app.is_running = True
+        proc = MagicMock()
+        app.keystroke_processor = proc
+        app.input.setup_event_handlers = MagicMock()
+        app.input.unbind_events = MagicMock()
+        app.host.on_run_state_changed = MagicMock()
+
+        app.shutdown()
+
+        self.assertFalse(app.is_running)
+        proc.stop.assert_called_once()
+        app.input.setup_event_handlers.assert_not_called()
+        app.sound_player.play_stop_sound.assert_not_called()
+        app.host.on_run_state_changed.assert_not_called()
+        app.input.unbind_events.assert_called_once()
+
+    def test_unbind_events_resets_stuck_windows_modifiers(self):
+        app = _make_app_stub()
+        app.input.alt_pressed = True
+        app.input.shift_pressed = True
+        app.input.unbind_events()
+        self.assertFalse(app.input.alt_pressed)
+        self.assertFalse(app.input.shift_pressed)
+
+    def test_wrong_direction_scroll_does_not_suppress_valid_trigger(self):
+        app = _make_app_stub()
+        app.settings.start_stop_key = "W_UP"
+        app.start_stop_key = lambda: "W_UP"
+        app.input.latest_scroll_time = None
+        app.target_process_is_active = lambda: True
+        app.toggle_start_stop = MagicMock()
+
+        app.input.on_mouse_scroll(0, 0, 0, -1)
+        app.toggle_start_stop.assert_not_called()
+        self.assertIsNone(app.input.latest_scroll_time)
+
+        app.input.on_mouse_scroll(0, 0, 0, 1)
+        app.toggle_start_stop.assert_called_once()
+        self.assertIsNotNone(app.input.latest_scroll_time)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

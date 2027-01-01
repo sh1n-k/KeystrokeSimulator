@@ -391,5 +391,125 @@ class TestHexPartyProtocol(unittest.TestCase):
         )
 
 
+class TestHexPartyAuditRegressions(unittest.TestCase):
+    def test_unmapped_first_unit_skips_to_mapped_unit_and_no_keys_disables_state(self) -> None:
+        from app.domain.hexparty import HexPartyAction, HexPartySnapshot, HexPartyUnitReading
+        from app.engine.cycle_decision import decide_cycle
+
+        snap = HexPartySnapshot(
+            valid=True,
+            units={
+                "player": HexPartyUnitReading(unit="player", status="ok", hp_pct=90),
+                "party1": HexPartyUnitReading(unit="party1", status="ok", hp_pct=20),
+                "party2": HexPartyUnitReading(unit="party2", status="ok", hp_pct=50),
+            },
+        )
+        action = HexPartyAction(
+            source="HP",
+            max_pct=80,
+            binding_mode="unit_keys",
+            unit_keys=(("party2", "F2"),),
+        )
+        evt = {
+            "name": "Heal",
+            "mode": "none",
+            "screenless": True,
+            "invert": False,
+            "key": None,
+            "center_x": 0,
+            "center_y": 0,
+            "dur": None,
+            "rand": None,
+            "exec": True,
+            "group": None,
+            "priority": 0,
+            "conds": {},
+            "gconds": {},
+            "hp_conds": [],
+            "hp_action": action,
+            "hp_unit_keys": {"party2": "F2"},
+            "runtime_toggle_member": False,
+            "wait": False,
+            "region_w": 1,
+            "region_h": 1,
+            "rel_x": 0,
+            "rel_y": 0,
+        }
+        states, runnable = decide_cycle(
+            [evt],
+            {},
+            {},
+            runtime_toggle_active=True,
+            gauge_values={},
+            gauge_dropping={},
+            hexparty_snapshots={"HP": snap},
+        )
+        self.assertTrue(states["Heal"])
+        self.assertEqual(runnable[0]["key"], "F2")
+        self.assertEqual(runnable[0]["hp_selected_unit"], "party2")
+
+        no_key_evt = dict(evt, hp_unit_keys={})
+        states2, runnable2 = decide_cycle(
+            [no_key_evt],
+            {},
+            {},
+            runtime_toggle_active=True,
+            gauge_values={},
+            gauge_dropping={},
+            hexparty_snapshots={"HP": snap},
+        )
+        self.assertFalse(states2["Heal"])
+        self.assertEqual(runnable2, [])
+
+    def test_runtime_toggle_allows_unit_keys_action_and_detects_key_conflict(self) -> None:
+        from app.domain.hexparty import HexPartyAction
+        from app.domain.models import EventModel, ProfileModel, UserSettings
+        from app.domain.runtime_toggle import collect_runtime_toggle_validation_errors
+
+        action = HexPartyAction(
+            source="HP",
+            max_pct=80,
+            binding_mode="unit_keys",
+            unit_keys=(("party1", "F6"),),
+        )
+        evt = EventModel(
+            event_name="Heal",
+            key_to_enter=None,
+            runtime_toggle_member=True,
+            hexparty_action=action,
+        )
+        settings = UserSettings(toggle_start_stop_mac=False, start_stop_key="DISABLED")
+        ok_profile = ProfileModel(
+            runtime_toggle_enabled=True, runtime_toggle_key="F7", event_list=[evt]
+        )
+        self.assertEqual(
+            collect_runtime_toggle_validation_errors(
+                ok_profile, [evt], settings=settings, os_name="Darwin"
+            ),
+            [],
+        )
+        bad_profile = ProfileModel(
+            runtime_toggle_enabled=True, runtime_toggle_key="F6", event_list=[evt]
+        )
+        errs = collect_runtime_toggle_validation_errors(
+            bad_profile, [evt], settings=settings, os_name="Darwin"
+        )
+        self.assertTrue(any("F6" in e for e in errs), errs)
+
+    def test_usage_text_includes_hexparty_details(self) -> None:
+        from app.domain.display_text import usage_text
+        from app.domain.hexparty import HexPartyAction, HexPartyCondition
+        from app.domain.models import EventModel
+
+        user = EventModel(
+            event_name="Heal",
+            hexparty_conditions=[HexPartyCondition(source="HP", target="player", max_pct=60)],
+            hexparty_action=HexPartyAction(source="HP", max_pct=80),
+        )
+        text = usage_text(user, "HP")
+        self.assertIn("Heal (", text)
+        self.assertIn("60%", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,7 +32,11 @@ class RunReadinessMixin(RunState):
         def run_profile_names(self) -> list[str]: ...
         def run_target_label(self, profile_names: list[str] | None = None) -> str: ...
         def compose_selected_run(
-            self, *, migrate: bool
+            self,
+            *,
+            migrate: bool,
+            copy_images: bool = True,
+            names: list[str] | None = None,
         ) -> tuple[ComposedRunSession | None, list[str]]: ...
 
     # ── readiness / status text ────────────────────────────────────────
@@ -116,7 +120,9 @@ class RunReadinessMixin(RunState):
                 "action": "workspace",
             }
 
-        session, compose_errors = self.compose_selected_run(migrate=False)
+        session, compose_errors = self.compose_selected_run(
+            migrate=False, copy_images=False, names=run_names
+        )
         if compose_errors:
             first = compose_errors[0]
             badge = txt("Profile Error", "프로필 오류")

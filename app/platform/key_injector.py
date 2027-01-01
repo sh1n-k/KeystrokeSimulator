@@ -240,17 +240,29 @@ def _darwin_mouse_event(quartz: Any, source: object, code: int, pressed: bool) -
     return event
 
 
+_darwin_source_cache: tuple[object, object] | None = None
+
+
+def _darwin_event_source(quartz: Any) -> object:
+    global _darwin_source_cache
+    if _darwin_source_cache is not None and _darwin_source_cache[0] is quartz:
+        return _darwin_source_cache[1]
+    source_create = cast(Callable[[object], object], quartz.CGEventSourceCreate)
+    source = source_create(quartz.kCGEventSourceStateHIDSystemState)
+    _darwin_source_cache = (quartz, source)
+    return source
+
+
 def _darwin_key_event(code: int, pressed: bool) -> None:
     if not pressed and code in (_DARWIN_WHEEL_UP, _DARWIN_WHEEL_DOWN):
         # 휠은 누를 때 한 칸만 굴리고 뗄 때는 보낼 것이 없다.
         return
     quartz = importlib.import_module("Quartz")
-    source_create = cast(Callable[[object], object], quartz.CGEventSourceCreate)
     create_event = cast(
         Callable[[object, int, bool], object], quartz.CGEventCreateKeyboardEvent
     )
     post_event = cast(Callable[[object, object], None], quartz.CGEventPost)
-    source = source_create(quartz.kCGEventSourceStateHIDSystemState)
+    source = _darwin_event_source(quartz)
     if code >= _DARWIN_MOUSE_BUTTON_BASE:
         event = _darwin_mouse_event(quartz, source, code, pressed)
     else:

@@ -142,7 +142,13 @@ START_STOP_SYMBOL_KEYS = frozenset("`[];',./-=\"")
 
 
 def start_stop_key_valid(key: str) -> bool:
-    """시작/중지 키로 받을 수 있는 키 이름(대문자). 영숫자·기호 한 글자 또는 F키."""
-    return (len(key) == 1 and (key.isalnum() or key in START_STOP_SYMBOL_KEYS)) or (
-        key.startswith("F") and key[1:].isdigit()
+    """시작/중지 키로 받을 수 있는 키 이름(대문자). ASCII 영숫자·기호 한 글자 또는 F1~F12."""
+    return (
+        len(key) == 1
+        and ((key.isascii() and key.isalnum()) or key in START_STOP_SYMBOL_KEYS)
+    ) or (
+        key.startswith("F")
+        and key[1:].isascii()
+        and key[1:].isdigit()
+        and 1 <= int(key[1:]) <= 12
     )

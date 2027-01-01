@@ -14,7 +14,6 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
-    QGuiApplication,
     QKeyEvent,
     QMouseEvent,
     QPainter,
@@ -26,7 +25,7 @@ from PySide6.QtWidgets import QWidget
 
 from app.domain.models import Position
 from app.presenters.gauge_point_picker import GaugePointPicker
-from app.ui import tokens
+from app.ui import style, tokens
 from app.ui.capture_hud import capture_scale, pil_to_qimage
 from app.ui.mac_window import keep_above_all_spaces
 
@@ -61,10 +60,13 @@ class PointPickerOverlay(QWidget):
         self._scale = capture_scale()
         self._pixmap = pil_to_pixmap(picker.image)
         self._cursor: QPoint | None = None
+        self._mag_cache: tuple[Position, QPixmap] | None = None
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setGeometry(QGuiApplication.primaryScreen().geometry())
+        screen = style.primary_screen()
+        if screen is not None:
+            self.setGeometry(screen.geometry())
 
     def open(self) -> None:
         self.show()
@@ -104,7 +106,11 @@ class PointPickerOverlay(QWidget):
 
     def _draw_magnifier(self, painter: QPainter, pos: Position) -> None:
         assert self._cursor is not None
-        zoom = pil_to_pixmap(self.picker.magnifier(pos))
+        if self._mag_cache is not None and self._mag_cache[0] == pos:
+            zoom = self._mag_cache[1]
+        else:
+            zoom = pil_to_pixmap(self.picker.magnifier(pos))
+            self._mag_cache = (pos, zoom)
         x = self._cursor.x() + MAGNIFIER_OFFSET
         y = self._cursor.y() + MAGNIFIER_OFFSET
         # 화면 밖으로 나가면 커서 반대쪽에 둔다.

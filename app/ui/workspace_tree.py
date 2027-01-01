@@ -411,7 +411,7 @@ class EventTree(QTreeView):
         self.dragLeaveEvent(QDragLeaveEvent())
         if moved is not None and target is not None and target is not moved:
             # 드래그가 끝난 뒤 목록을 다시 만든다.
-            QTimer.singleShot(0, lambda: self.drop(moved, target))
+            QTimer.singleShot(0, self, lambda: self.drop(moved, target))
 
     def drop(self, moved: EventModel, target: EventModel) -> bool:
         """`moved`를 `target` 자리로 옮긴다. 같은 묶음 안에서만 된다."""

@@ -196,7 +196,10 @@ class WorkspaceSidebar(QWidget):
             item.triggered.connect(
                 lambda _checked=False, a=action: self.on_action(kind, a, name)
             )
-        menu.exec(self.tree.viewport().mapToGlobal(pos))
+        try:
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+        finally:
+            menu.deleteLater()
 
 
 # ── profile header ─────────────────────────────────────────────────────

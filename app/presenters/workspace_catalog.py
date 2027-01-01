@@ -109,6 +109,7 @@ class WorkspaceCatalog(WorkspaceState):
         self.name_draft = name
         self.favorite_draft = bool(self.profile.favorite)
         self._undo.clear()
+        self._gauge_cells_streak = None
         self._last_saved_fingerprint = profile_fingerprint(
             self.profile, self.prof_name, self.profile.favorite
         )
@@ -140,6 +141,8 @@ class WorkspaceCatalog(WorkspaceState):
         self.run_set_members = get_run_set(name, self.run_sets_path)
         # 같은 프로필로 돌아오면 디스크에서 다시 읽는다.
         self.profile_open = False
+        self._undo.clear()
+        self._gauge_cells_streak = None
         self._set_save_state("saved")
         self.view.on_opened()
         return True

@@ -7,14 +7,22 @@ from typing import Any, Literal, cast
 from app.domain.models import EventModel, ProfileModel
 
 
-def clone_event(event: EventModel, *, event_name: str | None = None) -> EventModel:
+def clone_event(
+    event: EventModel,
+    *,
+    event_name: str | None = None,
+    copy_image: bool = True,
+) -> EventModel:
     """Clone an event while keeping mutable payloads independent."""
+    held = (
+        event.held_screenshot.copy()
+        if copy_image and event.held_screenshot is not None
+        else event.held_screenshot
+    )
     return replace(
         event,
         event_name=event.event_name if event_name is None else event_name,
-        held_screenshot=(
-            event.held_screenshot.copy() if event.held_screenshot is not None else None
-        ),
+        held_screenshot=held,
         conditions=dict(event.conditions),
         gauge_conditions=dict(event.gauge_conditions),
         hexparty_target_keys=dict(event.hexparty_target_keys),
@@ -129,15 +137,18 @@ def event_needs_attention(event: EventModel) -> bool:
 
 
 def event_matches_query(event: EventModel, query: str) -> bool:
-    """Substring match over the fields visible in a row: name, key, group."""
+    """Substring match over the fields visible in a row: name, key, group, HexParty keys."""
     needle = query.strip().casefold()
     if not needle:
         return True
-    haystacks = (
+    haystacks = [
         event.event_name or "",
         event.key_to_enter or "",
         event.group_id or "",
-    )
+        *event.hexparty_target_keys.values(),
+    ]
+    if event.hexparty_action is not None:
+        haystacks.extend(event.hexparty_action.unit_key_map().values())
     return any(needle in value.casefold() for value in haystacks)
 
 

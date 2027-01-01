@@ -192,7 +192,9 @@ class WorkspaceEvents(WorkspaceState):
                 event.use_event = bool(value)
             elif action == "toggle":
                 # 게이지는 상태 전용이라 단축키 묶음에 넣지 않는다.
-                event.runtime_toggle_member = bool(value) and not event.is_gauge()
+                event.runtime_toggle_member = (
+                    bool(value) and not event.is_gauge() and not event.is_hexparty()
+                )
             elif event.execute_action:
                 event.group_id = (
                     value.strip() or None if isinstance(value, str) else None
@@ -268,7 +270,7 @@ class WorkspaceEvents(WorkspaceState):
             event.event_name
             for section in build_event_sections(self.profile.event_list)
             for event in section.events
-            if event.event_name and not event.is_gauge()
+            if event.event_name and not event.is_gauge() and not event.is_hexparty()
         ]
         known = set(names)
         for event in events:
@@ -289,6 +291,7 @@ class WorkspaceEvents(WorkspaceState):
         if (
             name not in {e.event_name for e in self.profile.event_list}
             or self._gauge_named(name) is not None
+            or self._hexparty_named(name) is not None
         ):
             self.view.on_status(
                 txt(
@@ -303,6 +306,7 @@ class WorkspaceEvents(WorkspaceState):
         for event in targets:
             if (
                 event.is_gauge()
+                or event.is_hexparty()
                 or event.event_name == name
                 or condition_cycle_if_added(self.profile.event_list, event, name)
             ):

@@ -409,8 +409,10 @@ class CaptureController:
     def set_pixel(self, pixel: Position) -> bool:
         if pixel == self.session.selected_position:
             return False
+        if not self.select(pixel):
+            return False
         self.mag_center = pixel
-        return self.select(pixel)
+        return True
 
     # -- polling --------------------------------------------------------------
 

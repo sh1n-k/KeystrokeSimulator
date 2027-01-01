@@ -1,14 +1,14 @@
-"""작업 공간 상세 패널의 게이지 섹션: 빌드·갱신·게이지 조건·점 위치 확인·정지 화면 선택 창."""
+"""작업 공간 상세 패널의 게이지 섹션: 게이지 조건, 게이지 편집, 점 위치 확인, 선택 창."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import cast
 
-from PIL import Image
 from loguru import logger
-from PySide6.QtCore import Qt, QTimer
+from PIL import Image
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
-    QSizePolicy,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -36,34 +35,68 @@ from app.domain.gauge import (
     gauge_start_position,
     gauge_value_text,
 )
-from app.engine.gauge_probe import GaugeProbe
 from app.domain.models import EventModel, GaugeCondition, Position
+from app.engine.gauge_probe import GaugeProbe
 from app.presenters.gauge_point_picker import (
     GaugePointPicker,
     PickMode,
     capture_primary_screen,
 )
-from app.ui import tokens
-from app.ui import style
+from app.presenters.workspace_model import WorkspaceModel
+from app.ui import style, tokens
 from app.ui.workspace_detail_base import (
     PANEL_WIDTH,
-    DetailPanelBase,
+    configure_auto_height_table,
     error_label,
     pil_to_pixmap,
+    resize_auto_height_table,
     section_label,
     set_message,
 )
 from app.utils.i18n import txt
 
-
-# 점 위치 확인 미리보기 최대 높이(px). 세로 게이지가 패널을 넘지 않게 한다.
 GAUGE_PROBE_MAX_HEIGHT = 240
-# 작업 공간 창을 숨긴 뒤 화면을 찍기까지 기다리는 시간(ms). 창이 사라지는 애니메이션.
 PICKER_HIDE_DELAY_MS = 300
 
 
-class GaugeSectionMixin(DetailPanelBase):
+class GaugeSectionWidget(QWidget):
     """게이지 설정·게이지 조건 편집, 점 위치 확인과 마지막 칸·빈 칸 선택 창."""
+
+    gauge_probe_done = Signal(object, object)
+    gauge_picker_ready = Signal(object, object)
+
+    def __init__(
+        self,
+        model: WorkspaceModel,
+        *,
+        running_getter: Callable[[], bool],
+        is_capture_open: Callable[[], bool],
+        viewport_width_getter: Callable[[], int],
+        parent: QWidget,
+    ) -> None:
+        super().__init__(parent)
+        self.model = model
+        self.running_getter = running_getter
+        self._is_capture_open = is_capture_open
+        self._viewport_width_getter = viewport_width_getter
+        self.current: EventModel | None = None
+        self._syncing = False
+        self._probe_key: tuple[EventModel, tuple[object, ...]] | None = None
+        self._probe_pending: EventModel | None = None
+        self._picker_pending = False
+        self.point_picker: QWidget | None = None
+        self._gauge_cond_event: EventModel | None = None
+        self._gauge_cond_row_names: list[str] | None = None
+        self._gauge_cond_widgets: list[tuple[QSpinBox, QSpinBox, QLabel, QComboBox]] = []
+
+        self.gauge_picker_ready.connect(self._show_gauge_picker)
+        self.gauge_probe_done.connect(self._show_gauge_probe)
+
+        self.gauge_cond_box = QWidget(parent)
+        self._build_gauge_conditions(self.gauge_cond_box)
+
+        self.gauge_box = QWidget(parent)
+        self._build_gauge(self.gauge_box)
 
     # ── layout ─────────────────────────────────────────────────────────
 
@@ -71,44 +104,31 @@ class GaugeSectionMixin(DetailPanelBase):
         layout = QVBoxLayout(parent)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(tokens.SPACE_1)
-        layout.addWidget(section_label(txt("Gauge conditions", "게이지 조건")))
-        table = QTableWidget(0, 4)
+        layout.addWidget(section_label(txt("Gauge conditions", "게이지 조건"), parent))
+        table = QTableWidget(0, 4, parent)
         table.setHorizontalHeaderLabels(
             [txt("Gauge", "게이지"), txt("Cells", "칸 범위"), txt("Drop", "급감"), ""]
         )
-        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        table.setAlternatingRowColors(True)
-        table.setShowGrid(False)
-        table.setWordWrap(False)
-        table.setTextElideMode(Qt.TextElideMode.ElideRight)
-        table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        table.verticalHeader().hide()
+        configure_auto_height_table(table)
         header = table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in (1, 2, 3):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        header.setDefaultAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        )
-        header.setHighlightSections(False)
         self.gauge_cond_table = table
         layout.addWidget(table)
         self.lbl_gauge_cond_hint = QLabel(
             txt(
                 "Cells: blank (—) means no limit. An unreadable gauge fails every condition.",
                 "칸 범위: 비우면(—) 제한 없음. 게이지를 읽지 못하면 조건이 모두 거짓입니다.",
-            )
+            ),
+            parent,
         )
         self.lbl_gauge_cond_hint.setWordWrap(True)
         style.caption(self.lbl_gauge_cond_hint)
         layout.addWidget(self.lbl_gauge_cond_hint)
-        self.lbl_gauge_cond_error = error_label()
+        self.lbl_gauge_cond_error = error_label(parent)
         layout.addWidget(self.lbl_gauge_cond_error)
-        self.btn_add_gauge_cond = QToolButton()
+        self.btn_add_gauge_cond = QToolButton(parent)
         self.btn_add_gauge_cond.setText(txt("＋ Add gauge condition", "＋ 게이지 조건 추가"))
         self.btn_add_gauge_cond.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_add_gauge_cond.setStyleSheet(
@@ -123,32 +143,31 @@ class GaugeSectionMixin(DetailPanelBase):
         layout = QVBoxLayout(parent)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(tokens.SPACE_1)
-        layout.addWidget(section_label(txt("Gauge", "게이지")))
-        # 고르는 순서대로: 마지막 칸 → 칸 수 → 빈 칸 색 → 점 위치 확인 → 급감(판정 기준)
+        layout.addWidget(section_label(txt("Gauge", "게이지"), parent))
         form = QFormLayout()
         end_row = QHBoxLayout()
-        self.lbl_gauge_end = QLabel()
+        self.lbl_gauge_end = QLabel(parent)
         style.caption(self.lbl_gauge_end)
-        self.btn_gauge_end = QPushButton(txt("Pick last cell…", "마지막 칸 지정…"))
+        self.btn_gauge_end = QPushButton(txt("Pick last cell…", "마지막 칸 지정…"), parent)
         self.btn_gauge_end.setAutoDefault(False)
         self.btn_gauge_end.clicked.connect(self.open_gauge_end_capture)
         end_row.addWidget(self.btn_gauge_end)
         end_row.addWidget(self.lbl_gauge_end, 1)
         form.addRow(txt("Last cell", "마지막 칸"), end_row)
-        self.spin_gauge_cells = QSpinBox()
+        self.spin_gauge_cells = QSpinBox(parent)
         self.spin_gauge_cells.setRange(MIN_GAUGE_CELLS, MAX_GAUGE_CELLS)
         self.spin_gauge_cells.setKeyboardTracking(False)
         self.spin_gauge_cells.valueChanged.connect(self._on_gauge_cells_changed)
         form.addRow(txt("Cells", "칸 수"), self.spin_gauge_cells)
         empty_row = QHBoxLayout()
-        self.lbl_gauge_empty_swatch = QLabel()
+        self.lbl_gauge_empty_swatch = QLabel(parent)
         self.lbl_gauge_empty_swatch.setFixedSize(16, 16)
-        self.lbl_gauge_empty = QLabel()
+        self.lbl_gauge_empty = QLabel(parent)
         style.caption(self.lbl_gauge_empty)
-        self.btn_gauge_empty = QPushButton(txt("Pick empty cell…", "빈 칸 지정…"))
+        self.btn_gauge_empty = QPushButton(txt("Pick empty cell…", "빈 칸 지정…"), parent)
         self.btn_gauge_empty.setAutoDefault(False)
         self.btn_gauge_empty.clicked.connect(self.open_gauge_empty_capture)
-        self.btn_gauge_empty_clear = QToolButton()
+        self.btn_gauge_empty_clear = QToolButton(parent)
         self.btn_gauge_empty_clear.setText(tokens.ICON_REMOVE)
         self.btn_gauge_empty_clear.setAutoRaise(True)
         self.btn_gauge_empty_clear.setToolTip(txt("Clear", "지우기"))
@@ -158,17 +177,17 @@ class GaugeSectionMixin(DetailPanelBase):
         empty_row.addWidget(self.lbl_gauge_empty, 1)
         empty_row.addWidget(self.btn_gauge_empty_clear)
         form.addRow(txt("Empty color", "빈 칸 색"), empty_row)
-        self.lbl_gauge_hidden_warn = QLabel()
+        self.lbl_gauge_hidden_warn = QLabel(parent)
         self.lbl_gauge_hidden_warn.setWordWrap(True)
         self.lbl_gauge_hidden_warn.setStyleSheet(
             f"color: {style.status_colors('warn')[1]};"
         )
         self.lbl_gauge_hidden_warn.hide()
         form.addRow(self.lbl_gauge_hidden_warn)
-        self.lbl_gauge_pick_error = error_label()
+        self.lbl_gauge_pick_error = error_label(parent)
         form.addRow(self.lbl_gauge_pick_error)
         probe_row = QHBoxLayout()
-        self.btn_gauge_probe = QPushButton(txt("Check points", "점 위치 확인"))
+        self.btn_gauge_probe = QPushButton(txt("Check points", "점 위치 확인"), parent)
         self.btn_gauge_probe.setAutoDefault(False)
         self.btn_gauge_probe.setToolTip(
             txt(
@@ -177,12 +196,12 @@ class GaugeSectionMixin(DetailPanelBase):
             )
         )
         self.btn_gauge_probe.clicked.connect(self._on_gauge_probe)
-        self.lbl_gauge_probe = QLabel()
+        self.lbl_gauge_probe = QLabel(parent)
         self.lbl_gauge_probe.setWordWrap(True)
         probe_row.addWidget(self.btn_gauge_probe)
         probe_row.addWidget(self.lbl_gauge_probe, 1)
         form.addRow(probe_row)
-        self.lbl_gauge_probe_image = QLabel()
+        self.lbl_gauge_probe_image = QLabel(parent)
         self.lbl_gauge_probe_image.setFrameShape(QFrame.Shape.StyledPanel)
         self.lbl_gauge_probe_image.hide()
         image_row = QHBoxLayout()
@@ -193,27 +212,28 @@ class GaugeSectionMixin(DetailPanelBase):
             txt(
                 "Green: fill color · White: empty · Red: neither (can't read)",
                 "초록: 채움 색 · 흰색: 빈 칸 · 빨강: 둘 다 아님(읽을 수 없음)",
-            )
+            ),
+            parent,
         )
         self.lbl_gauge_probe_legend.setWordWrap(True)
         style.caption(self.lbl_gauge_probe_legend)
         self.lbl_gauge_probe_legend.hide()
         form.addRow(self.lbl_gauge_probe_legend)
         drop_row = QHBoxLayout()
-        self.spin_drop_window = QSpinBox()
+        self.spin_drop_window = QSpinBox(parent)
         self.spin_drop_window.setRange(GAUGE_DROP_WINDOW_MIN_MS, GAUGE_DROP_WINDOW_MAX_MS)
         self.spin_drop_window.setSingleStep(100)
         self.spin_drop_window.setSuffix(" ms")
-        self.spin_drop_cells = QSpinBox()
+        self.spin_drop_cells = QSpinBox(parent)
         self.spin_drop_cells.setRange(1, MAX_GAUGE_CELLS)
         self.spin_drop_cells.setSuffix(txt(" cells", "칸"))
         for spin in (self.spin_drop_window, self.spin_drop_cells):
             spin.setKeyboardTracking(False)
             spin.valueChanged.connect(self._on_gauge_drop_changed)
         drop_row.addWidget(self.spin_drop_window)
-        drop_row.addWidget(QLabel(txt("within, drop ≥", "안에")))
+        drop_row.addWidget(QLabel(txt("within, drop ≥", "안에"), parent))
         drop_row.addWidget(self.spin_drop_cells)
-        drop_row.addWidget(QLabel(txt("", "이상 감소")))
+        drop_row.addWidget(QLabel(txt("", "이상 감소"), parent))
         drop_row.addStretch(1)
         form.addRow(txt("Drop", "급감"), drop_row)
         layout.addLayout(form)
@@ -227,11 +247,28 @@ class GaugeSectionMixin(DetailPanelBase):
                 "칸은 첫 칸부터 마지막 칸까지 같은 간격이며, 첫 칸부터 채워져야 합니다. "
                 "빈 칸 색을 정하면 두 색 모두 아닌 칸(게이지가 사라지거나 가려짐)이 있을 때 "
                 "읽을 수 없음으로 보고 게이지 조건을 모두 끕니다.",
-            )
+            ),
+            parent,
         )
         hint.setWordWrap(True)
         style.caption(hint)
         layout.addWidget(hint)
+
+    # ── public interface ───────────────────────────────────────────────
+
+    def refresh(self, event: EventModel | None) -> None:
+        self.current = event
+        self._syncing = True
+        try:
+            self._refresh_gauge_conditions()
+            self._refresh_gauge()
+        finally:
+            self._syncing = False
+
+    def close_point_picker(self) -> None:
+        overlay = self.point_picker
+        if overlay is not None:
+            overlay.close()
 
     # ── showing ────────────────────────────────────────────────────────
 
@@ -278,7 +315,6 @@ class GaugeSectionMixin(DetailPanelBase):
                 "지금 화면에서 게이지를 읽고 측정점을 표시합니다.",
             )
         )
-        # 선택 창도 화면을 찍으므로 실행 중에는 열지 않는다(_open_gauge_picker).
         for button in (self.btn_gauge_end, self.btn_gauge_empty):
             button.setEnabled(not running)
             button.setToolTip(
@@ -307,17 +343,48 @@ class GaugeSectionMixin(DetailPanelBase):
         table = self.gauge_cond_table
         rows = (
             self.model.gauge_condition_rows(event)
-            if event is not None and not event.is_gauge()
+            if event is not None and not event.is_gauge() and not event.is_hexparty()
             else []
         )
-        has_gauges = event is not None and bool(
-            rows or self.model.gauge_condition_candidates(event)
+        has_gauges = (
+            event is not None
+            and not event.is_gauge()
+            and not event.is_hexparty()
+            and bool(rows or self.model.gauge_condition_candidates(event))
         )
-        self.gauge_cond_box.setVisible(
-            event is not None and not event.is_gauge() and has_gauges
+        self.gauge_cond_box.setVisible(has_gauges)
+        row_names = [name for name, _, _ in rows]
+        same_layout = (
+            self._gauge_cond_event is event
+            and self._gauge_cond_row_names == row_names
+            and table.rowCount() == len(rows)
         )
-        table.setRowCount(0)
-        table.setRowCount(len(rows))
+        if not same_layout:
+            self._gauge_cond_event = event
+            self._gauge_cond_row_names = row_names
+            self._gauge_cond_widgets = []
+            table.setRowCount(0)
+            table.setRowCount(len(rows))
+            for row, (name, cond, cells) in enumerate(rows):
+                table.setItem(row, 0, QTableWidgetItem())
+                range_widget, lo, hi, percent = self._gauge_range_widget(
+                    name, cond, cells
+                )
+                drop_combo = self._gauge_drop_combo(name, cond)
+                table.setCellWidget(row, 1, range_widget)
+                table.setCellWidget(row, 2, drop_combo)
+                remove = QToolButton(table)
+                remove.setObjectName("gauge_cond_remove")
+                remove.setText(tokens.ICON_REMOVE)
+                remove.setAutoRaise(True)
+                remove.setToolTip(txt("Delete", "삭제"))
+                remove.clicked.connect(
+                    lambda _checked=False, n=name: self._remove_gauge_condition(n)
+                )
+                table.setCellWidget(row, 3, remove)
+                self._gauge_cond_widgets.append((lo, hi, percent, drop_combo))
+
+        values: tuple[bool | None, ...] = (None, True, False)
         for row, (name, cond, cells) in enumerate(rows):
             if cells is None:
                 problem = txt("Not a gauge in this profile", "이 프로필에 없는 게이지")
@@ -329,44 +396,37 @@ class GaugeSectionMixin(DetailPanelBase):
                 )
             else:
                 problem = ""
-            item = QTableWidgetItem(
-                f"{name} {tokens.STATUS_WARN_ICON}" if problem else name
-            )
-            item.setToolTip(problem or name)
-            table.setItem(row, 0, item)
-            table.setCellWidget(row, 1, self._gauge_range_widget(name, cond, cells))
-            table.setCellWidget(row, 2, self._gauge_drop_combo(name, cond))
-            remove = QToolButton()
-            remove.setObjectName("gauge_cond_remove")
-            remove.setText(tokens.ICON_REMOVE)
-            remove.setAutoRaise(True)
-            remove.setToolTip(txt("Delete", "삭제"))
-            remove.clicked.connect(
-                lambda _checked=False, n=name: self._remove_gauge_condition(n)
-            )
-            table.setCellWidget(row, 3, remove)
-        table.resizeRowsToContents()
-        header = table.horizontalHeader()
-        height = header.sizeHint().height() + 2 * table.frameWidth()
-        height += sum(table.rowHeight(r) for r in range(len(rows)))
-        table.setFixedHeight(height)
+            item = table.item(row, 0)
+            if item is not None:
+                item.setText(f"{name} {tokens.STATUS_WARN_ICON}" if problem else name)
+                item.setToolTip(problem or name)
+            lo, hi, percent, drop_combo = self._gauge_cond_widgets[row]
+            limit = cells if cells is not None else MAX_GAUGE_CELLS
+            for spin, val in ((lo, cond.min_cells), (hi, cond.max_cells)):
+                spin.blockSignals(True)
+                spin.setRange(-1, max(limit, val or 0))
+                spin.setValue(-1 if val is None else val)
+                spin.blockSignals(False)
+            percent.setText(gauge_percent_text(cond, cells))
+            drop_combo.blockSignals(True)
+            drop_combo.setCurrentIndex(values.index(cond.drop))
+            drop_combo.blockSignals(False)
+        resize_auto_height_table(table, len(rows))
         table.setVisible(bool(rows))
         self.lbl_gauge_cond_hint.setVisible(bool(rows))
 
     def _gauge_range_widget(
         self, name: str, cond: GaugeCondition, cells: int | None
-    ) -> QWidget:
-        """최소 ~ 최대. 맨 아래 값(-1)은 '—'로 보이고 제한 없음이다."""
-        widget = QWidget()
+    ) -> tuple[QWidget, QSpinBox, QSpinBox, QLabel]:
+        widget = QWidget(self.gauge_cond_table)
         row = QHBoxLayout(widget)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(2)
         spins: list[QSpinBox] = []
         limit = cells if cells is not None else MAX_GAUGE_CELLS
         for value in (cond.min_cells, cond.max_cells):
-            spin = QSpinBox()
+            spin = QSpinBox(widget)
             spin.setObjectName("gauge_range")
-            # 칸 수를 줄여 범위를 넘은 저장값도 잘라내지 않고 그대로 보인다.
             spin.setRange(-1, max(limit, value or 0))
             spin.setSpecialValueText("—")
             spin.setKeyboardTracking(False)
@@ -374,29 +434,33 @@ class GaugeSectionMixin(DetailPanelBase):
             spins.append(spin)
         lo, hi = spins
         row.addWidget(lo)
-        row.addWidget(QLabel("~"))
+        row.addWidget(QLabel("~", widget))
         row.addWidget(hi)
-        percent = QLabel(gauge_percent_text(cond, cells))
+        percent = QLabel(gauge_percent_text(cond, cells), widget)
         percent.setObjectName("gauge_percent")
         style.caption(percent)
         row.addWidget(percent)
 
         def commit(*_args: object) -> None:
+            event = self.current
+            if event is None:
+                return
+            current_cond = event.gauge_conditions.get(name, cond)
             self._set_gauge_condition(
                 name,
                 GaugeCondition(
                     min_cells=None if lo.value() < 0 else lo.value(),
                     max_cells=None if hi.value() < 0 else hi.value(),
-                    drop=cond.drop,
+                    drop=current_cond.drop,
                 ),
             )
 
         lo.valueChanged.connect(commit)
         hi.valueChanged.connect(commit)
-        return widget
+        return widget, lo, hi, percent
 
     def _gauge_drop_combo(self, name: str, cond: GaugeCondition) -> QComboBox:
-        combo = QComboBox()
+        combo = QComboBox(self.gauge_cond_table)
         combo.setObjectName("gauge_drop")
         values: tuple[bool | None, ...] = (None, True, False)
         for label in (
@@ -409,11 +473,15 @@ class GaugeSectionMixin(DetailPanelBase):
         combo.setCurrentIndex(values.index(cond.drop))
 
         def commit(index: int) -> None:
+            event = self.current
+            if event is None:
+                return
+            current_cond = event.gauge_conditions.get(name, cond)
             self._set_gauge_condition(
                 name,
                 GaugeCondition(
-                    min_cells=cond.min_cells,
-                    max_cells=cond.max_cells,
+                    min_cells=current_cond.min_cells,
+                    max_cells=current_cond.max_cells,
                     drop=values[index],
                 ),
             )
@@ -488,15 +556,13 @@ class GaugeSectionMixin(DetailPanelBase):
         settings = self._gauge_probe_settings(event)
 
         def on_done(probe: GaugeProbe) -> None:
-            # 작업 스레드에서 불린다. 시그널로 메인 스레드에 넘긴다.
             try:
                 self.gauge_probe_done.emit((event, settings), probe)
             except RuntimeError:
-                pass  # 패널이 먼저 닫혔다
+                pass
 
         if self._probe_pending is not None or self.running_getter():
             return
-        # 결과가 먼저 도착해도 덮어쓰지 않도록 읽는 중 표시를 먼저 한다.
         self._probe_pending = event
         self.btn_gauge_probe.setEnabled(False)
         self.lbl_gauge_probe.setText(txt("Reading the screen…", "화면을 읽는 중…"))
@@ -515,7 +581,7 @@ class GaugeSectionMixin(DetailPanelBase):
             return
         self.btn_gauge_probe.setEnabled(not self.running_getter())
         if settings != self._gauge_probe_settings(event):
-            self._clear_gauge_probe()  # 읽는 동안 설정이 바뀌었다
+            self._clear_gauge_probe()
             return
         self._probe_key = (event, settings)
         if result.error or result.image is None:
@@ -529,7 +595,7 @@ class GaugeSectionMixin(DetailPanelBase):
             self.lbl_gauge_probe_legend.hide()
             return
         points = result.relative_points(self.model.gauge_points(event))
-        viewport_width = self.viewport().width()
+        viewport_width = self._viewport_width_getter()
         probe_max_width = max(
             240, (viewport_width if viewport_width >= 280 else PANEL_WIDTH) - 40
         )
@@ -547,11 +613,22 @@ class GaugeSectionMixin(DetailPanelBase):
         self.lbl_gauge_probe_legend.show()
         text = gauge_value_text(event.event_name or "", result.value, int(event.gauge_cells))
         if result.value is None:
-            bad = [str(i + 1) for i, s in enumerate(result.states) if s in ("other", "outside")]
+            bad = [
+                str(i + 1)
+                for i, s in enumerate(result.states)
+                if s in ("other", "outside")
+            ]
             text += " — " + (
-                txt("cell {c}: neither color", "{c}번 칸: 채움·빈 칸 색 모두 아님", c=", ".join(bad))
+                txt(
+                    "cell {c}: neither color",
+                    "{c}번 칸: 채움·빈 칸 색 모두 아님",
+                    c=", ".join(bad),
+                )
                 if bad
-                else txt("filled cells are not contiguous", "칠해진 칸이 첫 칸부터 이어지지 않음")
+                else txt(
+                    "filled cells are not contiguous",
+                    "칠해진 칸이 첫 칸부터 이어지지 않음",
+                )
             )
         self.lbl_gauge_probe.setText(text)
 
@@ -571,14 +648,12 @@ class GaugeSectionMixin(DetailPanelBase):
             self.current, self.spin_drop_window.value(), self.spin_drop_cells.value()
         )
 
-    # ── capture HUD ────────────────────────────────────────────────────
+    # ── point picker ───────────────────────────────────────────────────
 
     def open_gauge_end_capture(self) -> None:
-        """마지막 칸 지정: 멈춘 화면에서 그 칸을 클릭한다(측정점 미리보기)."""
         self._open_gauge_picker("end")
 
     def open_gauge_empty_capture(self) -> None:
-        """빈 칸 색 지정: 멈춘 화면에서 빈 칸을 클릭해 그 색을 쓴다."""
         self._open_gauge_picker("empty")
 
     def _open_gauge_picker(self, mode: PickMode) -> None:
@@ -587,22 +662,18 @@ class GaugeSectionMixin(DetailPanelBase):
             event is None
             or not event.is_gauge()
             or self._picker_pending
-            or self.running_getter()  # 실행 루프와 화면 스트림을 동시에 열지 않는다
+            or self.running_getter()
+            or self._is_capture_open()
         ):
             return
-        hud = self.capture_hud
-        if hud is not None and hud.is_open():
-            return
         self._picker_pending = True
-        # 작업 공간 창이 게이지를 가리지 않도록 숨긴 뒤 화면을 찍는다.
         self.window().hide()
 
         def on_done(image: object) -> None:
-            # 작업 스레드에서 불린다. 시그널로 메인 스레드에 넘긴다.
             try:
                 self.gauge_picker_ready.emit((event, mode), image)
             except RuntimeError:
-                pass  # 패널이 먼저 닫혔다
+                pass
 
         def start() -> None:
             try:
@@ -611,7 +682,7 @@ class GaugeSectionMixin(DetailPanelBase):
                 logger.warning(f"Point picker capture failed to start: {exc}")
                 self._show_gauge_picker((event, mode), None)
 
-        QTimer.singleShot(PICKER_HIDE_DELAY_MS, start)
+        QTimer.singleShot(PICKER_HIDE_DELAY_MS, self, start)
 
     def _restore_after_picker(self) -> None:
         self._picker_pending = False
@@ -619,16 +690,10 @@ class GaugeSectionMixin(DetailPanelBase):
         window = self.window()
         is_open = getattr(window, "is_open", None)
         if callable(is_open) and not is_open():
-            return  # 고르는 사이 작업 공간이 닫혔다
+            return
         window.show()
         window.raise_()
         window.activateWindow()
-
-    def close_point_picker(self) -> None:
-        """실행 시작·작업 공간 닫기: 정지 화면이 실행 루프 화면을 가리지 않게 닫는다."""
-        overlay = self.point_picker
-        if overlay is not None:
-            overlay.close()
 
     def _show_gauge_picker(self, key: object, image: object) -> None:
         event, mode = cast(tuple[EventModel, PickMode], key)

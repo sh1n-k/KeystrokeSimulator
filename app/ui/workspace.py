@@ -460,6 +460,41 @@ class WorkspaceWindow(QMainWindow):
         self._showing_save_error = False
         self.lbl_status.setText("")
 
+    def retranslate(self) -> None:
+        """설정에서 언어를 바꿨을 때 열려 있는 작업 공간 문구를 다시 그린다."""
+        self.lbl_running.setText(
+            txt(
+                "{icon} Running — edits apply from the next start",
+                "{icon} 실행 중 — 편집 내용은 다음 시작부터 반영됩니다",
+                icon=tokens.STATUS_RUNNING_ICON,
+            )
+        )
+        self.entry_search.setPlaceholderText(
+            f"{tokens.ICON_SEARCH} {txt('Search', '검색')}"
+        )
+        self.btn_sort.setText(txt("Sort by name", "이름순 정렬"))
+        self.btn_add_signal.setText(txt("＋ State", "＋ 상태"))
+        self.btn_add_gauge.setText(txt("＋ Gauge", "＋ 게이지"))
+        self.btn_add_gauge.setToolTip(
+            txt(
+                "A state that counts filled cells of a bar (e.g. HP). Capture its first cell.",
+                "칸이 칠해지는 바(예: HP)의 칸 수를 세는 상태입니다. 첫 칸을 캡처하세요.",
+            )
+        )
+        self.btn_add_rule.setText(txt("＋ Action", "＋ 동작"))
+        self.btn_addons.setText(txt("Addons ▾", "애드온 ▾"))
+        self.btn_addons.setToolTip(
+            txt(
+                "WoW addon integrations (Glance gauge import, HexParty party source).",
+                "WoW 애드온 연동(Glance 게이지 가져오기, HexParty 파티 소스).",
+            )
+        )
+        self._sync_options_label()
+        self._refresh_chrome()
+        self.on_catalog_changed()
+        self.on_events_changed(None)
+        self.detail.retranslate()
+
     def show_error(self, message: str) -> None:
         if self._quitting:
             logger.warning(f"Workspace not saved on quit: {message}")
@@ -732,6 +767,12 @@ class WorkspaceWindow(QMainWindow):
                 "화면에서 Glance /gl sync 마커를 찾는 중…",
             )
         )
+        def _emit_scan(res: GlanceScanResult) -> None:
+            try:
+                self._glance_scan_ready.emit(res)
+            except RuntimeError:
+                pass
+
         # 싱글 모니터에서 작업 공간 창이 WoW의 Glance 마커를 가리지 않도록 잠깐 숨긴다.
         self._hidden_for_glance_scan = self.isVisible()
         if self._hidden_for_glance_scan:
@@ -739,10 +780,10 @@ class WorkspaceWindow(QMainWindow):
             QTimer.singleShot(
                 SCAN_HIDE_DELAY_MS,
                 self,
-                lambda: self.model.scan_glance(self._glance_scan_ready.emit),
+                lambda: self.model.scan_glance(_emit_scan),
             )
         else:
-            self.model.scan_glance(self._glance_scan_ready.emit)
+            self.model.scan_glance(_emit_scan)
 
     def _on_glance_scan_done(self, payload: object) -> None:
         self._glance_scanning = False
@@ -783,16 +824,17 @@ class WorkspaceWindow(QMainWindow):
             suggest_target=lambda item: self.model.suggest_glance_target_name(item.gauge),
             parent=self,
         )
-        accepted = dlg.exec() == GlanceImportDialog.DialogCode.Accepted
-        if dlg.rescan_requested:
+        try:
+            accepted = dlg.exec() == GlanceImportDialog.DialogCode.Accepted
+            rescan = dlg.rescan_requested
+            plans = dlg.selected_plans() if accepted else []
+        finally:
+            dlg.deleteLater()
+        if rescan:
             self.import_glance()
             return
-        if accepted:
-            plans = dlg.selected_plans()
-            if plans:
-                self.model.apply_glance_import(plans)
-            else:
-                self.on_status("")
+        if accepted and plans:
+            self.model.apply_glance_import(plans)
         else:
             self.on_status("")
 
@@ -869,7 +911,10 @@ class WorkspaceWindow(QMainWindow):
             menu.addAction(txt("Delete", "삭제"), self.delete_selected)
         else:
             return
-        menu.exec(pos)
+        try:
+            menu.exec(pos)
+        finally:
+            menu.deleteLater()
 
     def rename_group(self, old: str) -> None:
         new = self._ask_name(txt("Rename group", "그룹 이름 바꾸기"), old)
@@ -948,7 +993,10 @@ class WorkspaceWindow(QMainWindow):
         self._apply_splitter_widths()
 
     def _center(self) -> None:
-        area: QRect = QGuiApplication.primaryScreen().availableGeometry()
+        screen = style.primary_screen()
+        if screen is None:
+            return
+        area: QRect = screen.availableGeometry()
         frame = self.frameGeometry()
         frame.moveCenter(area.center())
         self.move(frame.topLeft())

@@ -8,7 +8,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.domain.gauge import gauge_condition_text
-from app.domain.hexparty import hexparty_action_text, hexparty_condition_text
+from app.domain.hexparty import (
+    hexparty_action_text,
+    hexparty_condition_text,
+)
 from app.domain.models import EventModel, GaugeCondition
 from app.domain.profile_events import (
     EventSection,
@@ -175,12 +178,17 @@ def bulk_condition_view(count: int) -> BulkConditionView:
 def usage_text(user: EventModel, name: str) -> str:
     """사용처 한 항목: '응급', '응급 (꺼짐)', '응급 (≤3 급감)'."""
     label = user.event_name or ""
+    details: list[str] = []
     if name in user.gauge_conditions:
-        detail = gauge_condition_text("", user.gauge_conditions[name]).strip()
+        details.append(gauge_condition_text("", user.gauge_conditions[name]).strip())
     elif user.conditions.get(name) is False:
-        detail = txt("off", "꺼짐")
-    else:
-        detail = ""
+        details.append(txt("off", "꺼짐"))
+    for cond in user.hexparty_conditions:
+        if cond.source == name:
+            details.append(hexparty_condition_text(cond))
+    if user.hexparty_action is not None and user.hexparty_action.source == name:
+        details.append(hexparty_action_text(user.hexparty_action))
+    detail = " · ".join(d for d in details if d)
     return f"{label} ({detail})" if detail else label
 
 

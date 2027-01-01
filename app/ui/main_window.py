@@ -323,7 +323,7 @@ class RunWindow(QMainWindow):
     def changeEvent(self, event: QEvent) -> None:
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
             # Light/dark switch: recolor the status badge and run button.
-            QTimer.singleShot(0, self.update_ui)
+            QTimer.singleShot(0, self, self.update_ui)
         elif (
             event.type() == QEvent.Type.ActivationChange
             and self.isActiveWindow()
@@ -430,7 +430,7 @@ class RunWindow(QMainWindow):
                 self.run.input.run_pid = selected_process_pid(
                     self.process_combo.currentText()
                 )
-            QTimer.singleShot(0, self.update_ui)
+            QTimer.singleShot(0, self, self.update_ui)
 
     # ── RunHost ────────────────────────────────────────────────────────
 
@@ -469,14 +469,14 @@ class RunWindow(QMainWindow):
         self._update_recent_inputs()
         if not self.run.recent_inputs:
             # 다시 시작해 목록을 비웠으면 늘어났던 창 높이를 되돌린다.
-            QTimer.singleShot(0, self._fit_height)
+            QTimer.singleShot(0, self, self._fit_height)
 
     def _update_recent_inputs(self) -> None:
         lines = self.run.recent_input_lines()
         visible = self.run.is_running or bool(lines)
         if not visible and not self.btn_recent.isHidden():
             # 입력 없이 멈춰 섹션이 사라지면 늘어났던 창 높이를 되돌린다.
-            QTimer.singleShot(0, self._fit_height)
+            QTimer.singleShot(0, self, self._fit_height)
         open_ = self.btn_recent.isChecked()
         mark = tokens.ICON_EXPANDED if open_ else tokens.ICON_COLLAPSED
         self.btn_recent.setText(f"{mark} {txt('Recent inputs', '최근 입력')}")
@@ -490,9 +490,11 @@ class RunWindow(QMainWindow):
         StateUtils.save_main_app_state(recent_inputs_open=checked)
         self._update_recent_inputs()
         if not checked:
-            QTimer.singleShot(0, self._fit_height)
+            QTimer.singleShot(0, self, self._fit_height)
 
     def _fit_height(self) -> None:
+        if self._closing:
+            return
         # 숨긴 줄만큼 최소 높이가 줄도록 안쪽부터 레이아웃을 먼저 다시 잰다.
         central = self.centralWidget()
         for layout in (central.layout() if central else None, self.layout()):
@@ -512,7 +514,7 @@ class RunWindow(QMainWindow):
             save_before_run()
 
     def defer(self, action: Callable[[], None]) -> None:
-        QTimer.singleShot(0, action)
+        QTimer.singleShot(0, self, action)
 
     def window_position(self) -> str | None:
         pos = self.pos()
@@ -587,9 +589,11 @@ class RunWindow(QMainWindow):
             self.move(pos[0], pos[1])
         else:
             self.adjustSize()
-            frame = self.frameGeometry()
-            frame.moveCenter(QGuiApplication.primaryScreen().availableGeometry().center())
-            self.move(frame.topLeft())
+            primary = style.primary_screen()
+            if primary is not None:
+                frame = self.frameGeometry()
+                frame.moveCenter(primary.availableGeometry().center())
+                self.move(frame.topLeft())
 
     # ── status / run button ────────────────────────────────────────────
 
@@ -900,10 +904,12 @@ class RunWindow(QMainWindow):
             return
         self._practice_select_tries = 0
         self._practice_select_from = self.process_combo.currentText()
-        QTimer.singleShot(PRACTICE_SELECT_INTERVAL_MS, self._select_practice_target)
+        QTimer.singleShot(PRACTICE_SELECT_INTERVAL_MS, self, self._select_practice_target)
 
     def _select_practice_target(self) -> None:
         """연습 화면 창이 대상 목록에 나타나면 고른다. 창이 뜰 때까지 잠시 다시 본다."""
+        if self._closing:
+            return
         proc = self._practice_process
         if proc is None or self.run.is_running:
             return
@@ -927,7 +933,7 @@ class RunWindow(QMainWindow):
             return
         self._practice_select_tries += 1
         if self._practice_select_tries < PRACTICE_SELECT_TRIES:
-            QTimer.singleShot(PRACTICE_SELECT_INTERVAL_MS, self._select_practice_target)
+            QTimer.singleShot(PRACTICE_SELECT_INTERVAL_MS, self, self._select_practice_target)
 
     # ── shutdown ───────────────────────────────────────────────────────
 
@@ -941,11 +947,12 @@ class RunWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._closing:
             # 작업 공간이 저장에 실패하면(오류를 보인다) 앱도 닫지 않는다.
+            self._closing = True
             workspace = self.workspace
             if workspace is not None and not workspace.close():
+                self._closing = False
                 event.ignore()
                 return
-            self._closing = True
             logger.info("Shutting down...")
             for child in (self.quick_hud, self.workspace, self.settings_dialog):
                 if child is not None:

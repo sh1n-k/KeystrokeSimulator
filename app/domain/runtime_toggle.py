@@ -359,7 +359,12 @@ def collect_runtime_toggle_validation_errors(
             if evt.runtime_toggle_member
             and evt.execute_action
             and not evt.wait_action
-            and not (evt.key_to_enter or "").strip()
+            and (
+                not evt.hexparty_action.unit_key_map()
+                if evt.hexparty_action is not None
+                and evt.hexparty_action.binding_mode == "unit_keys"
+                else not (evt.key_to_enter or "").strip()
+            )
         }
     )
     if invalid_member_events:
@@ -404,27 +409,33 @@ def collect_runtime_toggle_validation_errors(
         )
 
     if is_keyboard_runtime_toggle_trigger(trigger, os_name=os_name):
-        conflicting_events = sorted(
-            {
-                (
-                    evt.event_name or txt("Unnamed", "이름 없음")
-                ).strip()
-                for evt in active_events
-                if evt.execute_action
-                and not evt.wait_action
-                and normalize_runtime_toggle_trigger(
-                    evt.key_to_enter, os_name=os_name
-                )
-                == trigger
-            }
-        )
-        if conflicting_events:
+        conflicting_events: set[str] = set()
+        for evt in active_events:
+            name = (evt.event_name or txt("Unnamed", "이름 없음")).strip()
+            keys_to_check: list[str | None] = []
+            if evt.is_hexparty():
+                keys_to_check.extend(evt.hexparty_target_keys.values())
+            elif evt.execute_action and not evt.wait_action:
+                if (
+                    evt.hexparty_action is not None
+                    and evt.hexparty_action.binding_mode == "unit_keys"
+                ):
+                    keys_to_check.extend(evt.hexparty_action.unit_key_map().values())
+                else:
+                    keys_to_check.append(evt.key_to_enter)
+            if any(
+                normalize_runtime_toggle_trigger(k, os_name=os_name) == trigger
+                for k in keys_to_check
+            ):
+                conflicting_events.add(name)
+        conflicting_events_sorted = sorted(conflicting_events)
+        if conflicting_events_sorted:
             errors.append(
                 txt(
                     "On/off hotkey conflicts with event input key '{trigger}'. Events: {names}",
                     "켜고 끄는 단축키가 이벤트 입력 키 '{trigger}' 와 충돌합니다. 이벤트: {names}",
                     trigger=display_runtime_toggle_trigger(trigger, os_name=os_name),
-                    names=", ".join(conflicting_events),
+                    names=", ".join(conflicting_events_sorted),
                 )
             )
 

@@ -186,6 +186,7 @@ class WorkspaceState:
         if self.mode != "profile" or not self._undo:
             return False
         label, snapshot = self._undo.pop()
+        self._gauge_cells_streak = None
         self.profile.event_list[:] = snapshot
         self.view.on_events_changed([])
         self._changed()
@@ -205,6 +206,16 @@ class WorkspaceState:
     def _gauge_named(self, name: str) -> EventModel | None:
         return next(
             (e for e in self.profile.event_list if e.is_gauge() and e.event_name == name),
+            None,
+        )
+
+    def _hexparty_named(self, name: str) -> EventModel | None:
+        return next(
+            (
+                e
+                for e in self.profile.event_list
+                if e.is_hexparty() and e.event_name == name
+            ),
             None,
         )
 
@@ -290,7 +301,10 @@ class WorkspaceState:
                         "실행 중에는 이름을 바꿀 수 없습니다.",
                     )
                 )
-            if (self.profiles_dir / f"{new_name}.json").exists():
+            if (
+                new_name.casefold() != self.prof_name.casefold()
+                and (self.profiles_dir / f"{new_name}.json").exists()
+            ):
                 raise self._exists_error(new_name)
             rename_profile_files(self.profiles_dir, self.prof_name, new_name)
             rename_profile_in_run_sets(self.prof_name, new_name, self.run_sets_path)

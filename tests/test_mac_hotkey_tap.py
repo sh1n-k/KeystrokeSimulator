@@ -246,6 +246,25 @@ class TestMacHotkeyTap(unittest.TestCase):
         self.assertEqual(out, "passed")
         self.assertTrue(self.quartz.reenabled)
 
+    def test_single_modifier_runtime_trigger_and_mixed_lr_release(self) -> None:
+        """단일 수정키 runtime 트리거도 FlagsChanged에서 발동·가로채고, 좌/우 혼합 해제 시 잔류하지 않는다."""
+        self.start_trigger = None
+        self.runtime_trigger = "Shift"
+        flags = self.quartz.kCGEventFlagsChanged
+
+        self.mods = frozenset({"SHIFT"})
+        self.assertIsNone(self._send(flags, keycode=56))  # 좌 Shift 누름: 발동+가로챔
+        self.assertEqual(self._fired(), (0, 1))
+        self.assertIsNone(self._send(flags, keycode=60))  # 우 Shift 누름: 이미 눌림
+        self.assertEqual(self._fired(), (0, 1))
+        self.assertIsNone(self._send(flags, keycode=56))  # 좌 Shift 뗌(우 Shift 유지)
+        self.mods = frozenset()
+        self.assertIsNone(self._send(flags, keycode=60))  # 우 Shift 뗌: 가로챔 비움
+        self.active = False
+        self.mods = frozenset({"SHIFT"})
+        self.assertEqual(self._send(flags, keycode=56), "passed")  # 잔류 없음
+        self.assertEqual(self._fired(), (0, 1))
+
 
 if __name__ == "__main__":
     unittest.main()

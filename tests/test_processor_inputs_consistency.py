@@ -155,6 +155,10 @@ def _cases() -> dict[str, tuple[EventModel, bool]]:
             EventModel(event_name="st2", execute_action=False, ref_pixel_value=(1, 2, 3), **screen),
             True,
         ),
+        "hexparty_auto_locate": (
+            EventModel(event_name="hp", execute_action=False, match_mode="hexparty"),
+            True,
+        ),
     }
 
 

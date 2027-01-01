@@ -309,7 +309,7 @@ class TestEditing(WorkspaceWindowCase):
         image = event.held_screenshot
         self.ws.tree.select([event])
 
-        self.ws.detail.btn_clear_screen.click()
+        self.ws.detail.screen_section.btn_clear_screen.click()
         self.assertIsNone(event.held_screenshot)
         self.ws.undo()
 
@@ -319,7 +319,7 @@ class TestEditing(WorkspaceWindowCase):
         event = self.event("S")
         self.ws.tree.select([event])
         with patch("app.ui.capture_hud.CaptureHud") as hud:
-            self.ws.detail.btn_capture.click()
+            self.ws.detail.screen_section.btn_capture.click()
         kwargs = hud.call_args.kwargs
         self.assertEqual(kwargs["mode"], "single")
         self.assertEqual(kwargs["name"], "S")
@@ -343,7 +343,7 @@ class TestEditing(WorkspaceWindowCase):
         self.host.run.is_running = True
         self.ws.tree.select([self.event("S")])
         with patch("app.ui.capture_hud.CaptureHud") as hud:
-            self.ws.detail.btn_capture.click()
+            self.ws.detail.screen_section.btn_capture.click()
 
         self.assertFalse(hud.call_args.kwargs["border"])
 
@@ -387,7 +387,7 @@ class TestEditing(WorkspaceWindowCase):
         ):
             button.click()
             QTest.qWait(20)
-        overlay = self.ws.detail.point_picker
+        overlay = self.ws.detail.gauge_section.point_picker
         self.assertIsNotNone(overlay)
         self.assertTrue(overlay.isVisible())
         return overlay
@@ -397,15 +397,16 @@ class TestEditing(WorkspaceWindowCase):
             self.ws.btn_add_gauge.click()
         hud.call_args.kwargs["on_apply"](self._capture())
         detail = self.ws.detail
-        detail.capture_hud = None
+        gauge = detail.gauge_section
+        detail.screen_section.capture_hud = None
         with (
             patch("app.ui.workspace_detail_gauge.PICKER_HIDE_DELAY_MS", 0),
             patch("app.ui.workspace_detail_gauge.capture_primary_screen", side_effect=lambda done: done(None)),
         ):
-            detail.btn_gauge_end.click()
+            gauge.btn_gauge_end.click()
             QTest.qWait(20)
-        self.assertIn("screen recording", detail.lbl_gauge_pick_error.text())
-        self.assertFalse(detail._picker_pending)
+        self.assertIn("screen recording", gauge.lbl_gauge_pick_error.text())
+        self.assertFalse(gauge._picker_pending)
         self.assertFalse(self.ws.isHidden())
 
         # 오버레이를 만들다 실패해도 창이 돌아온다
@@ -415,43 +416,44 @@ class TestEditing(WorkspaceWindowCase):
             patch("app.ui.workspace_detail_gauge.PICKER_HIDE_DELAY_MS", 0),
             patch("app.ui.workspace_detail_gauge.capture_primary_screen", side_effect=lambda done: done(screen)),
         ):
-            detail.btn_gauge_end.click()
+            gauge.btn_gauge_end.click()
             QTest.qWait(20)
         self.assertFalse(self.ws.isHidden())
-        self.assertFalse(detail._picker_pending)
+        self.assertFalse(gauge._picker_pending)
 
         # 실행 중에는 열지 않고, 실행을 시작하면 떠 있던 선택 창을 닫는다
-        overlay = self._open_picker(detail.btn_gauge_end, screen)
+        overlay = self._open_picker(gauge.btn_gauge_end, screen)
         self.ws.save_before_run()
         self.assertFalse(overlay.isVisible())
         self.assertFalse(self.ws.isHidden())
         self.host.run.is_running = True
-        detail.btn_gauge_end.click()
-        self.assertFalse(detail._picker_pending)
+        gauge.btn_gauge_end.click()
+        self.assertFalse(gauge._picker_pending)
         self.host.run.is_running = False
 
         # 오른쪽 클릭은 취소
-        overlay = self._open_picker(detail.btn_gauge_end, screen)
+        overlay = self._open_picker(gauge.btn_gauge_end, screen)
         QTest.mouseClick(overlay, Qt.MouseButton.RightButton, pos=overlay.to_logical((150, 50)))
         self.assertFalse(overlay.isVisible())
         self.assertIsNone(detail.current.gauge_end_position)
 
     def test_gauge_results_from_worker_thread_run_on_main_thread(self) -> None:
         # 선택 창 화면과 점 위치 확인 결과는 작업 스레드에서 시그널로 넘어와
-        # 메인 스레드에서 처리된다(시그널은 상세 패널 공통 기반 클래스에 있다).
+        # 메인 스레드에서 처리된다.
         import threading
 
         from app.engine.gauge_probe import GaugeProbe
 
         detail = self.ws.detail
-        meta = detail.metaObject()
+        gauge = detail.gauge_section
+        meta = gauge.metaObject()
         for sig in ("gauge_probe_done(PyObject,PyObject)", "gauge_picker_ready(PyObject,PyObject)"):
             self.assertGreaterEqual(meta.indexOfSignal(sig), 0, sig)
 
         with patch("app.ui.capture_hud.CaptureHud") as hud:
             self.ws.btn_add_gauge.click()
         hud.call_args.kwargs["on_apply"](self._capture())
-        detail.capture_hud = None
+        detail.screen_section.capture_hud = None
         workers: list[threading.Thread] = []
 
         def wait_until(cond) -> bool:
@@ -474,9 +476,9 @@ class TestEditing(WorkspaceWindowCase):
                 side_effect=lambda done: in_worker(done, screen),
             ),
         ):
-            detail.btn_gauge_end.click()
-            self.assertTrue(wait_until(lambda: detail.point_picker is not None))
-        overlay = detail.point_picker
+            gauge.btn_gauge_end.click()
+            self.assertTrue(wait_until(lambda: gauge.point_picker is not None))
+        overlay = gauge.point_picker
         assert overlay is not None
         self.assertTrue(overlay.isVisible())
         self.assertEqual(overlay.thread(), self.app.thread())
@@ -505,14 +507,14 @@ class TestEditing(WorkspaceWindowCase):
             ),
             patch("app.ui.workspace_detail_gauge.render_gauge_points", side_effect=spy_render),
         ):
-            detail.btn_gauge_probe.click()
-            self.assertTrue(wait_until(lambda: not detail.lbl_gauge_probe_image.isHidden()))
+            gauge.btn_gauge_probe.click()
+            self.assertTrue(wait_until(lambda: not gauge.lbl_gauge_probe_image.isHidden()))
         for worker in workers:
             worker.join(1)
         self.assertEqual(len(workers), 2)
         self.assertTrue(all(w is not threading.main_thread() for w in workers))
         self.assertEqual(render_threads, [threading.main_thread()])
-        self.assertTrue(detail.btn_gauge_probe.isEnabled())
+        self.assertTrue(gauge.btn_gauge_probe.isEnabled())
 
     def test_gauge_from_hud_then_last_cell_and_conditions(self) -> None:
         with patch("app.ui.capture_hud.CaptureHud") as hud:
@@ -526,19 +528,20 @@ class TestEditing(WorkspaceWindowCase):
         self.assertTrue(hp.is_gauge())
         self.assertEqual(self.ws.tree.selected_events(), [hp])
         detail = self.ws.detail
-        self.assertFalse(detail.gauge_box.isHidden())
+        gauge = detail.gauge_section
+        self.assertFalse(gauge.gauge_box.isHidden())
         self.assertTrue(detail.cond_box.isHidden())
-        self.assertTrue(detail.gauge_cond_box.isHidden())
+        self.assertTrue(gauge.gauge_cond_box.isHidden())
         self.assertFalse(detail.lbl_kind_gauge.isHidden())
         self.assertTrue(detail.radio_rule.isHidden())
-        self.assertEqual(detail.btn_capture.text(), "Capture first cell…")
+        self.assertEqual(detail.screen_section.btn_capture.text(), "Capture first cell…")
         self.assertIn("Set the last cell.", detail.lbl_issues.text())
 
         # 마지막 칸: 멈춘 화면에서 클릭 한 번(측정점 미리보기)
         screen = Image.new("RGB", (400, 200), (60, 60, 60))
         for i in range(6):
             screen.putpixel((100 + i * 10, 50), (200, 0, 0))
-        overlay = self._open_picker(detail.btn_gauge_end, screen)
+        overlay = self._open_picker(gauge.btn_gauge_end, screen)
         self.assertIn("last cell", overlay.picker.instruction())
         overlay._cursor = overlay.to_logical((190, 50))
         states = [s for _p, s in overlay.picker.preview((190, 50))]
@@ -547,7 +550,7 @@ class TestEditing(WorkspaceWindowCase):
         QTest.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=overlay.to_logical((190, 50)))
         self.assertEqual(hp.gauge_end_position, (190, 50))
         self.assertFalse(detail.window().isHidden())  # 작업 공간 창이 돌아온다
-        self.assertEqual(detail.lbl_gauge_end.text(), "(100, 50) → (190, 50)")
+        self.assertEqual(gauge.lbl_gauge_end.text(), "(100, 50) → (190, 50)")
 
         # 점 위치 확인: 측정 결과를 십자선 미리보기와 값으로 보인다.
         from app.engine.gauge_probe import GaugeProbe
@@ -561,53 +564,53 @@ class TestEditing(WorkspaceWindowCase):
         with patch.object(
             self.ws.model, "probe_gauge", side_effect=lambda e, done: (done(probe), True)[1]
         ):
-            detail.btn_gauge_probe.click()
+            gauge.btn_gauge_probe.click()
             self.app.processEvents()
-        self.assertFalse(detail.lbl_gauge_probe_image.isHidden())
-        self.assertIn("HP ?/10", detail.lbl_gauge_probe.text())
-        self.assertIn("cell 10", detail.lbl_gauge_probe.text())
-        overlay = self._open_picker(detail.btn_gauge_empty, screen)
+        self.assertFalse(gauge.lbl_gauge_probe_image.isHidden())
+        self.assertIn("HP ?/10", gauge.lbl_gauge_probe.text())
+        self.assertIn("cell 10", gauge.lbl_gauge_probe.text())
+        overlay = self._open_picker(gauge.btn_gauge_empty, screen)
         QTest.keyClick(overlay, Qt.Key.Key_Escape)  # 취소하면 바뀌지 않는다
         self.assertIsNone(hp.gauge_empty_value)
-        overlay = self._open_picker(detail.btn_gauge_empty, screen)
+        overlay = self._open_picker(gauge.btn_gauge_empty, screen)
         QTest.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=overlay.to_logical((300, 50)))
         self.assertEqual(hp.gauge_empty_value, (60, 60, 60))
-        self.assertEqual(detail.lbl_gauge_empty.text(), "60,60,60")
-        self.assertTrue(detail.lbl_gauge_probe_image.isHidden())  # 설정이 바뀌면 결과를 숨긴다
+        self.assertEqual(gauge.lbl_gauge_empty.text(), "60,60,60")
+        self.assertTrue(gauge.lbl_gauge_probe_image.isHidden())  # 설정이 바뀌면 결과를 숨긴다
         self.host.run.is_running = True
         self.ws.set_running(True)  # 상세 패널을 다시 그려 버튼을 막는다
-        self.assertFalse(detail.btn_gauge_probe.isEnabled())  # 실행 중에는 확인하지 않는다
-        self.assertFalse(detail.btn_gauge_end.isEnabled())
-        self.assertFalse(detail.btn_gauge_empty.isEnabled())
+        self.assertFalse(gauge.btn_gauge_probe.isEnabled())  # 실행 중에는 확인하지 않는다
+        self.assertFalse(gauge.btn_gauge_end.isEnabled())
+        self.assertFalse(gauge.btn_gauge_empty.isEnabled())
         self.host.run.is_running = False
         self.ws.set_running(False)
-        self.assertTrue(detail.btn_gauge_end.isEnabled())
-        self.assertTrue(detail.btn_gauge_empty.isEnabled())
+        self.assertTrue(gauge.btn_gauge_end.isEnabled())
+        self.assertTrue(gauge.btn_gauge_empty.isEnabled())
         self.assertTrue(detail.lbl_issues.isHidden())
 
-        detail.spin_gauge_cells.setValue(5)
+        gauge.spin_gauge_cells.setValue(5)
         self.assertEqual(hp.gauge_cells, 5)
-        detail.spin_drop_cells.setValue(2)
+        gauge.spin_drop_cells.setValue(2)
         self.assertEqual(hp.gauge_drop_cells, 2)
 
         loose = self.event("loose")
         self.ws.tree.select([loose])
-        self.assertTrue(detail.gauge_box.isHidden())
-        self.assertFalse(detail.gauge_cond_box.isHidden())
-        self.assertTrue(detail.gauge_cond_table.isHidden())
-        detail._fill_gauge_condition_menu()
-        (action,) = detail.gauge_cond_menu.actions()
+        self.assertTrue(gauge.gauge_box.isHidden())
+        self.assertFalse(gauge.gauge_cond_box.isHidden())
+        self.assertTrue(gauge.gauge_cond_table.isHidden())
+        gauge._fill_gauge_condition_menu()
+        (action,) = gauge.gauge_cond_menu.actions()
         self.assertEqual(action.text(), "HP")
         action.trigger()
         self.assertEqual(loose.gauge_conditions, {"HP": GaugeCondition(max_cells=1)})
 
-        table = detail.gauge_cond_table
+        table = gauge.gauge_cond_table
         self.assertFalse(table.isHidden())
         lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
         self.assertEqual((lo.text(), hi.maximum()), ("—", 5))
         lo.setValue(3)  # 최소 3 > 최대 1: 거부하고 되돌린다
         self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=1))
-        self.assertFalse(detail.lbl_gauge_cond_error.isHidden())
+        self.assertFalse(gauge.lbl_gauge_cond_error.isHidden())
         lo, hi = table.cellWidget(0, 1).findChildren(QSpinBox)
         hi.setValue(4)
         self.assertEqual(loose.gauge_conditions["HP"], GaugeCondition(max_cells=4))
@@ -626,15 +629,15 @@ class TestEditing(WorkspaceWindowCase):
 
         # 빈 칸 색이 있으면 경고하지 않고, 지우면 0에서 켜지는 동작(loose)을 알린다.
         self.ws.tree.select([hp])
-        self.assertTrue(detail.lbl_gauge_hidden_warn.isHidden())
-        detail.btn_gauge_empty_clear.click()
+        self.assertTrue(gauge.lbl_gauge_hidden_warn.isHidden())
+        gauge.btn_gauge_empty_clear.click()
         self.assertIsNone(hp.gauge_empty_value)
-        self.assertFalse(detail.lbl_gauge_hidden_warn.isHidden())
-        self.assertIn("loose", detail.lbl_gauge_hidden_warn.text())
+        self.assertFalse(gauge.lbl_gauge_hidden_warn.isHidden())
+        self.assertIn("loose", gauge.lbl_gauge_hidden_warn.text())
 
         # 칸 수를 바꾸면 조건이 같은 비율로 옮겨진다(5칸의 ≤4 → 3칸의 ≤2).
         self.ws.tree.select([hp])
-        detail.spin_gauge_cells.setValue(3)
+        gauge.spin_gauge_cells.setValue(3)
         self.assertEqual(loose.gauge_conditions["HP"].max_cells, 2)
         self.assertIn("same ratio", self.ws.lbl_status.text())
         # 파일을 직접 고쳐 범위를 넘은 값은 잘리지 않고 경고와 함께 보인다.
@@ -709,51 +712,51 @@ class TestEditing(WorkspaceWindowCase):
         a, b = self.event("01 a"), self.event("02 b")
         self.ws.tree.select([a, b])
 
-        self.ws.detail.bulk_buttons[1].click()
+        self.ws.detail.bulk_section.bulk_buttons[1].click()
 
         self.assertEqual([a.use_event, b.use_event], [False, False])
         self.assertEqual(self.ws.tree.selected_events(), [a, b])
 
     def test_bulk_action_fields_need_actions_only(self) -> None:
-        detail = self.ws.detail
+        bulk = self.ws.detail.bulk_section
         self.ws.tree.select([self.event("S"), self.event("loose")])
-        self.assertFalse(detail.bulk_action_box.isEnabled())
-        self.assertFalse(detail.lbl_bulk_action_hint.isHidden())
+        self.assertFalse(bulk.bulk_action_box.isEnabled())
+        self.assertFalse(bulk.lbl_bulk_action_hint.isHidden())
 
         a, b = self.event("01 a"), self.event("02 b")
         self.ws.tree.select([a, b])
-        self.assertTrue(detail.bulk_action_box.isEnabled())
-        self.assertTrue(detail.lbl_bulk_action_hint.isHidden())
+        self.assertTrue(bulk.bulk_action_box.isEnabled())
+        self.assertTrue(bulk.lbl_bulk_action_hint.isHidden())
 
-        detail.entry_bulk_duration.setText("80")
-        detail.btn_bulk_timing.click()
-        detail.entry_bulk_cooldown.setText("1.5")
-        detail.btn_bulk_cooldown.click()
+        bulk.entry_bulk_duration.setText("80")
+        bulk.btn_bulk_timing.click()
+        bulk.entry_bulk_cooldown.setText("1.5")
+        bulk.btn_bulk_cooldown.click()
 
         self.assertEqual([a.press_duration_ms, b.press_duration_ms], [80, 80])
         self.assertEqual([a.cooldown_ms, b.cooldown_ms], [1500, 1500])
-        self.assertEqual(detail.entry_bulk_duration.text(), "80")
+        self.assertEqual(bulk.entry_bulk_duration.text(), "80")
         self.assertEqual(self.ws.tree.selected_events(), [a, b])
 
     def test_bulk_mixed_blank_field_keeps_each_value(self) -> None:
-        detail = self.ws.detail
+        bulk = self.ws.detail.bulk_section
         a, b = self.event("01 a"), self.event("02 b")
         a.press_duration_ms, b.press_duration_ms = 80, 100
         a.cooldown_ms, b.cooldown_ms = 1000, 2000
         self.ws.tree.select([a, b])
-        self.assertEqual(detail.entry_bulk_duration.text(), "")
-        self.assertEqual(detail.entry_bulk_duration.placeholderText(), "mixed")
+        self.assertEqual(bulk.entry_bulk_duration.text(), "")
+        self.assertEqual(bulk.entry_bulk_duration.placeholderText(), "mixed")
 
-        detail.entry_bulk_random.setText("40")
-        detail.btn_bulk_timing.click()
-        detail.btn_bulk_cooldown.click()
+        bulk.entry_bulk_random.setText("40")
+        bulk.btn_bulk_timing.click()
+        bulk.btn_bulk_cooldown.click()
 
         self.assertEqual([a.press_duration_ms, b.press_duration_ms], [80, 100])
         self.assertEqual([a.randomization_ms, b.randomization_ms], [40, 40])
         self.assertEqual([a.cooldown_ms, b.cooldown_ms], [1000, 2000])
 
     def bulk_table_text(self) -> list[list[str]]:
-        table = self.ws.detail.bulk_cond_table
+        table = self.ws.detail.bulk_section.bulk_cond_table
         if not table.isVisibleTo(self.ws.detail):
             return []
         return [
@@ -764,8 +767,8 @@ class TestEditing(WorkspaceWindowCase):
     def test_bulk_condition_panel_sets_and_removes(self) -> None:
         a, loose = self.event("01 a"), self.event("loose")
         self.ws.tree.select([a, loose])
-        detail = self.ws.detail
-        combo = detail.combo_bulk_cond
+        bulk = self.ws.detail.bulk_section
+        combo = bulk.combo_bulk_cond
 
         self.assertEqual(
             [combo.itemText(i) for i in range(combo.count())],
@@ -774,37 +777,37 @@ class TestEditing(WorkspaceWindowCase):
         self.assertEqual(self.bulk_table_text(), [["S", "●", "—"]])
 
         combo.setCurrentText("S")
-        detail.combo_bulk_cond_state.setCurrentIndex(1)  # off
-        detail.btn_bulk_cond_set.click()
+        bulk.combo_bulk_cond_state.setCurrentIndex(1)  # off
+        bulk.btn_bulk_cond_set.click()
 
         self.assertEqual((a.conditions, loose.conditions), ({"S": False}, {"S": False}))
         self.assertEqual(self.ws.tree.selected_events(), [a, loose])
         self.assertEqual(self.bulk_table_text(), [["S", "○", "○"]])
         self.assertEqual(combo.currentText(), "S")
 
-        detail.btn_bulk_cond_remove.click()
+        bulk.btn_bulk_cond_remove.click()
 
         self.assertEqual((a.conditions, loose.conditions), ({}, {}))
         self.assertEqual(self.bulk_table_text(), [])
-        self.assertEqual(detail.lbl_bulk_cond_hint.text(), "No conditions")
+        self.assertEqual(bulk.lbl_bulk_cond_hint.text(), "No conditions")
 
     def test_bulk_matrix_cell_cycles_one_event(self) -> None:
         a, loose = self.event("01 a"), self.event("loose")
         self.ws.tree.select([a, loose])
-        detail = self.ws.detail
-        header = detail.bulk_cond_table.horizontalHeaderItem(2)
+        bulk = self.ws.detail.bulk_section
+        header = bulk.bulk_cond_table.horizontalHeaderItem(2)
         self.assertEqual((header.text(), header.toolTip()), ("②", "loose"))
-        self.assertEqual(detail.lbl_bulk_cond_legend.text(), "① 01 a   ② loose")
+        self.assertEqual(bulk.lbl_bulk_cond_legend.text(), "① 01 a   ② loose")
 
-        detail.bulk_cond_table.cellClicked.emit(0, 2)  # S × loose: 없음 → 켜짐
+        bulk.bulk_cond_table.cellClicked.emit(0, 2)  # S × loose: 없음 → 켜짐
 
         self.assertEqual(loose.conditions, {"S": True})
         self.assertEqual(a.conditions, {"S": True})
         self.assertEqual(self.ws.tree.selected_events(), [a, loose])
         self.assertEqual(self.bulk_table_text(), [["S", "●", "●"]])
-        self.assertEqual(detail.combo_bulk_cond.currentText(), "S")
+        self.assertEqual(bulk.combo_bulk_cond.currentText(), "S")
 
-        detail.bulk_cond_table.cellClicked.emit(0, 0)  # 이름 칸은 고르기만 한다
+        bulk.bulk_cond_table.cellClicked.emit(0, 0)  # 이름 칸은 고르기만 한다
         self.assertEqual(loose.conditions, {"S": True})
 
     def test_bulk_condition_summary_for_many_events(self) -> None:
@@ -819,30 +822,31 @@ class TestEditing(WorkspaceWindowCase):
         events[0].conditions["S"] = True
         self.ws.tree.select(events)
         detail = self.ws.detail
+        bulk = detail.bulk_section
 
         self.ws.tree.select(events[:5])
-        self.assertEqual(detail.bulk_cond_table.columnCount(), 6)  # 행렬
-        self.assertTrue(detail.lbl_bulk_cond_legend.isVisibleTo(detail))
+        self.assertEqual(bulk.bulk_cond_table.columnCount(), 6)  # 행렬
+        self.assertTrue(bulk.lbl_bulk_cond_legend.isVisibleTo(detail))
         self.ws.tree.select(events)
-        self.assertEqual(detail.bulk_cond_table.columnCount(), 4)  # 요약
-        self.assertFalse(detail.lbl_bulk_cond_legend.isVisibleTo(detail))
-        self.assertEqual(detail.bulk_buttons[-1].text(), "Delete selected")
+        self.assertEqual(bulk.bulk_cond_table.columnCount(), 4)  # 요약
+        self.assertFalse(bulk.lbl_bulk_cond_legend.isVisibleTo(detail))
+        self.assertEqual(bulk.bulk_buttons[-1].text(), "Delete selected")
         self.assertEqual(self.bulk_table_text(), [["S", "1", "—", "5"]])
-        detail.bulk_cond_table.cellClicked.emit(0, 1)  # 요약 표는 바꾸지 않는다
+        bulk.bulk_cond_table.cellClicked.emit(0, 1)  # 요약 표는 바꾸지 않는다
         self.assertEqual([bool(e.conditions) for e in events], [True] + [False] * 5)
-        self.assertEqual(detail.combo_bulk_cond.currentText(), "S")
+        self.assertEqual(bulk.combo_bulk_cond.currentText(), "S")
 
     def test_bulk_condition_combo_clears_when_its_name_disappears(self) -> None:
         a, loose = self.event("01 a"), self.event("loose")
         loose.conditions["gone"] = True
         self.ws.tree.select([a, loose])
-        detail = self.ws.detail
-        detail.combo_bulk_cond.setCurrentText("gone")
+        bulk = self.ws.detail.bulk_section
+        bulk.combo_bulk_cond.setCurrentText("gone")
 
-        detail.btn_bulk_cond_remove.click()
+        bulk.btn_bulk_cond_remove.click()
 
-        self.assertEqual(detail.combo_bulk_cond.currentIndex(), -1)
-        detail.btn_bulk_cond_set.click()  # 이름이 없으면 아무것도 하지 않는다
+        self.assertEqual(bulk.combo_bulk_cond.currentIndex(), -1)
+        bulk.btn_bulk_cond_set.click()  # 이름이 없으면 아무것도 하지 않는다
         self.assertEqual((a.conditions, loose.conditions), ({"S": True}, {}))
 
     def test_derived_state_detail_explains_screenless_trigger(self) -> None:
@@ -853,7 +857,7 @@ class TestEditing(WorkspaceWindowCase):
 
         self.assertTrue(loose.is_derived_state())
         self.assertEqual(
-            self.ws.detail.lbl_screen.text(),
+            self.ws.detail.screen_section.lbl_screen.text(),
             "No screen — on when all conditions match",
         )
         self.assertTrue(self.ws.detail.lbl_issues.isHidden())
@@ -1202,7 +1206,7 @@ class TestRunSetsAndOptions(WorkspaceWindowCase):
         self.ws.tree.select([loose])
         self.app.processEvents()
 
-        table = self.ws.detail.gauge_cond_table
+        table = self.ws.detail.gauge_section.gauge_cond_table
         self.assertFalse(table.isHidden())
         names_loose = [
             table.item(r, 0).text() for r in range(table.rowCount()) if table.item(r, 0)
@@ -1343,6 +1347,83 @@ class TestRunSetsAndOptions(WorkspaceWindowCase):
         self.assertGreaterEqual(self.ws.splitter.sizes()[0], SIDEBAR_MIN_WIDTH)
         self.assertGreaterEqual(self.ws.content_splitter.sizes()[0], CENTER_MIN_WIDTH - 4)
         self.assertGreaterEqual(self.ws.content_splitter.sizes()[1], PANEL_MIN_WIDTH)
+
+    def test_audit_ui_regressions(self) -> None:
+        from app.engine.hexparty_probe import HexPartyProbeResult
+        from app.ui import style
+
+        # style.caption() 반복 호출해도 글꼴 크기가 계속 줄지 않는다.
+        lbl = QLabel("hint", self.ws)
+        style.caption(lbl)
+        first_size = lbl.font().pointSizeF()
+        for _ in range(5):
+            style.caption(lbl)
+        self.assertEqual(lbl.font().pointSizeF(), first_size)
+
+        # WorkspaceWindow.retranslate()
+        set_language("ko")
+        self.ws.retranslate()
+        self.assertEqual(self.ws.btn_add_rule.text(), "＋ 동작")
+        set_language("en")
+        self.ws.retranslate()
+        self.assertEqual(self.ws.btn_add_rule.text(), "＋ Action")
+
+        # 게이지 조건 스핀박스 값 변경 시 같은 스핀박스 위젯이 유지된다.
+        self.ws.model.profile.event_list.append(
+            EventModel(
+                event_name="HP",
+                execute_action=False,
+                match_mode="gauge",
+                latest_position=(10, 10),
+                clicked_position=(0, 0),
+                ref_pixel_value=(200, 0, 0),
+                gauge_end_position=(100, 10),
+                gauge_cells=10,
+            )
+        )
+        loose = self.event("loose")
+        loose.gauge_conditions["HP"] = GaugeCondition(max_cells=5)
+        self.ws.tree.set_events(self.ws.model.profile.event_list, toggle_enabled=False)
+        self.ws.tree.select([loose])
+        table = self.ws.detail.gauge_section.gauge_cond_table
+        lo_before, hi_before = table.cellWidget(0, 1).findChildren(QSpinBox)
+        hi_before.setValue(4)
+        lo_after, hi_after = table.cellWidget(0, 1).findChildren(QSpinBox)
+        self.assertIs(lo_before, lo_after)
+        self.assertIs(hi_before, hi_after)
+
+        # HexParty 스핀박스 keyboardTracking=False 및 capture/outside 오류 메시지
+        hp = EventModel(event_name="Hex", execute_action=False, match_mode="hexparty")
+        self.ws.model.profile.event_list.append(hp)
+        self.ws.tree.set_events(self.ws.model.profile.event_list, toggle_enabled=False)
+        self.ws.tree.select([hp])
+        hp_sec = self.ws.detail.hexparty_section
+        for spin in (
+            hp_sec.spin_hp_delay,
+            hp_sec.spin_hp_cond_count,
+            hp_sec.spin_hp_cond_min,
+            hp_sec.spin_hp_cond_max,
+            hp_sec.spin_hp_cond_delta_pct,
+            hp_sec.spin_hp_act_min,
+            hp_sec.spin_hp_act_max,
+            hp_sec.spin_hp_act_delta_pct,
+            hp_sec.spin_hp_act_window,
+            hp_sec.spin_hp_act_tank_weight,
+            hp_sec.spin_hp_act_unit_cd,
+        ):
+            self.assertFalse(spin.hasFocus())
+            self.assertFalse(spin.keyboardTracking())
+        hp_sec._show_hexparty_probe((hp, "probe"), HexPartyProbeResult(error="capture"))
+        self.assertIn("screen recording", hp_sec.lbl_hp_probe.text())
+        hp_sec._show_hexparty_probe((hp, "probe"), HexPartyProbeResult(error="outside"))
+        self.assertIn("outside", hp_sec.lbl_hp_probe.text())
+
+        # 다른 HexParty 이벤트로 전환하면 이전 probe 라벨이 비워진다.
+        hp2 = EventModel(event_name="Hex2", execute_action=False, match_mode="hexparty")
+        self.ws.model.profile.event_list.append(hp2)
+        self.ws.tree.set_events(self.ws.model.profile.event_list, toggle_enabled=False)
+        self.ws.tree.select([hp2])
+        self.assertEqual(hp_sec.lbl_hp_probe.text(), "")
 
 
 if __name__ == "__main__":

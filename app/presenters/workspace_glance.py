@@ -93,6 +93,7 @@ class WorkspaceGlance(WorkspaceState):
                 old_cells = int(existing.gauge_cells)
                 existing.latest_position = det.start_position
                 existing.clicked_position = (0, 0)
+                existing.held_screenshot = None
                 existing.gauge_end_position = det.end_position
                 existing.ref_pixel_value = det.fill_rgb
                 existing.gauge_empty_value = det.empty_rgb
