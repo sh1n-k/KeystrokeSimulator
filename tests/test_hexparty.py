@@ -390,6 +390,20 @@ class TestHexPartyProtocol(unittest.TestCase):
             )
         )
 
+    def test_default_target_keys_match_ingame_f1_to_f5(self) -> None:
+        from app.domain.hexparty import HEXPARTY_DEFAULT_TARGET_KEYS
+
+        self.assertEqual(
+            HEXPARTY_DEFAULT_TARGET_KEYS,
+            {
+                "player": "F1",
+                "party1": "F2",
+                "party2": "F3",
+                "party3": "F4",
+                "party4": "F5",
+            },
+        )
+
 
 class TestHexPartyAuditRegressions(unittest.TestCase):
     def test_unmapped_first_unit_skips_to_mapped_unit_and_no_keys_disables_state(self) -> None:

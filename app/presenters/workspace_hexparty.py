@@ -10,6 +10,7 @@ from loguru import logger
 
 from app.domain.hexparty import (
     HEXPARTY_DEFAULT_TARGET_DELAY_MS,
+    HEXPARTY_DEFAULT_TARGET_KEYS,
     HEXPARTY_UNITS,
     HexPartyAction,
     HexPartyCondition,
@@ -36,6 +37,7 @@ class WorkspaceHexParty(WorkspaceState):
             event_name=name,
             execute_action=False,
             match_mode="hexparty",
+            hexparty_target_keys=dict(HEXPARTY_DEFAULT_TARGET_KEYS),
             hexparty_target_delay_ms=HEXPARTY_DEFAULT_TARGET_DELAY_MS,
         )
         self.push_undo(txt("add HexParty", "HexParty 추가"))
