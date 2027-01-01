@@ -725,7 +725,7 @@ class WorkspaceWindow(QMainWindow):
     def _open_addons_menu(self) -> None:
         menu = QMenu(self)
         act_glance = menu.addAction(
-            txt("Import Glance gauges… (/gl sync)", "Glance 게이지 가져오기… (/gl sync)")
+            txt("Import from Glance… (/gl sync)", "Glance에서 가져오기… (/gl sync)")
         )
         act_glance.setEnabled(not self._glance_scanning)
         act_glance.triggered.connect(self.import_glance)
@@ -822,19 +822,25 @@ class WorkspaceWindow(QMainWindow):
             result.items,
             existing_gauges=self.model.existing_gauge_names(),
             suggest_target=lambda item: self.model.suggest_glance_target_name(item.gauge),
+            pixel_items=result.pixel_items,
+            existing_pixel_states=self.model.existing_pixel_state_names(),
+            suggest_pixel_target=lambda item: self.model.suggest_glance_pixel_target_name(
+                item.pixel
+            ),
             parent=self,
         )
         try:
             accepted = dlg.exec() == GlanceImportDialog.DialogCode.Accepted
             rescan = dlg.rescan_requested
             plans = dlg.selected_plans() if accepted else []
+            pixel_plans = dlg.selected_pixel_plans() if accepted else []
         finally:
             dlg.deleteLater()
         if rescan:
             self.import_glance()
             return
-        if accepted and plans:
-            self.model.apply_glance_import(plans)
+        if accepted and (plans or pixel_plans):
+            self.model.apply_glance_import(plans, pixel_plans)
         else:
             self.on_status("")
 

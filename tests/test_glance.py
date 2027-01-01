@@ -14,12 +14,13 @@ from app.domain.glance import (
     GLANCE_SYNC_CELL_W,
     GLANCE_SYNC_GAP,
     classify_glance_primary,
+    find_glance_all_in_image,
     find_glance_gauges_in_image,
 )
 from app.domain.models import EventModel, GaugeCondition, ProfileModel, UserSettings
 from app.engine.glance_probe import scan_glance_on_screen
 from app.engine.image_frame import ImageFrame
-from app.presenters.workspace_glance import GlanceImportPlan
+from app.presenters.workspace_glance import GlanceImportPlan, GlancePixelImportPlan
 from app.presenters.workspace_model import WorkspaceModel
 from app.storage.profile_storage import save_profile
 
@@ -305,6 +306,109 @@ class TestGlanceProbeAndWorkspace(unittest.TestCase):
             self.assertEqual(restored_hp.gauge_cells, 10)
             restored_heal = next(e for e in model.profile.event_list if e.event_name == "치유")
             self.assertEqual(restored_heal.gauge_conditions["내 HP"], GaugeCondition(max_cells=5))
+
+    def test_detects_state_boxes_and_spell_slots_and_imports_pixel_states(self) -> None:
+        img = Image.new("RGB", (500, 300), (18, 22, 28))
+        px = img.load()
+        assert px is not None
+
+        def fill(x0: float, y0: float, w: float, h: float, rgb: tuple[int, int, int]) -> None:
+            for yy in range(max(0, int(round(y0))), min(img.height, int(round(y0 + h)))):
+                for xx in range(max(0, int(round(x0))), min(img.width, int(round(x0 + w)))):
+                    px[xx, yy] = rgb
+
+        def draw_markers(x: int, y: int, rw: int, rh: int, sync_id: int, param: int) -> None:
+            left_codes = [
+                _NAME_TO_IDX[GLANCE_LEFT_SIG[0]],
+                _NAME_TO_IDX[GLANCE_LEFT_SIG[1]],
+                _NAME_TO_IDX[GLANCE_LEFT_SIG[2]],
+                sync_id // 6,
+                sync_id % 6,
+                param // 6,
+                param % 6,
+            ]
+            for i, code in enumerate(left_codes):
+                fill(x - GLANCE_SYNC_GAP - (7 - i) * GLANCE_SYNC_CELL_W, y, GLANCE_SYNC_CELL_W, max(4, rh), _PALETTE_RGB[code])
+            for i, name in enumerate(GLANCE_RIGHT_SIG):
+                fill(x + rw + GLANCE_SYNC_GAP + i * GLANCE_SYNC_CELL_W, y, GLANCE_SYNC_CELL_W, max(4, rh), _PALETTE_RGB[_NAME_TO_IDX[name]])
+
+        # 1) CombatUI (sync_id=16, 2 stripes: combat red, idle green)
+        fill(80, 20, 16, 32, (230, 51, 51))
+        fill(96, 20, 16, 32, (51, 217, 64))
+        draw_markers(80, 20, 32, 32, 16, 2)
+
+        # 2) DruidFormUI (sync_id=20, 5 stripes)
+        form_colors = [(217, 217, 217), (255, 217, 25), (191, 51, 38), (51, 204, 76), (178, 89, 242)]
+        for i, col in enumerate(form_colors):
+            fill(80 + i * 10, 70, 10, 20, col)
+        draw_markers(80, 70, 50, 20, 20, 5)
+
+        # 3) TargetUI slots (sync_id=28, max_slots=6, active slots 1 and 3 only)
+        slot_w, gap, box_h = 32, 2, 8
+        total_w = 6 * slot_w + 5 * gap
+        slot_colors = [(230, 51, 51), (41, 41, 41), (255, 140, 25)]
+        for slot_idx in (0, 2):
+            sx = 80 + slot_idx * (slot_w + gap)
+            # Icon above
+            fill(sx, 150 - slot_w - 1, slot_w, slot_w, (90, 120, 180))
+            for si, col in enumerate(slot_colors):
+                fill(sx + si * (slot_w / 3), 150, slot_w / 3, box_h, col)
+        draw_markers(80, 150, total_w, box_h, 28, 6)
+
+        all_det = find_glance_all_in_image(img.width, img.height, lambda x, y: px[x, y])
+        by_key = {p.item_key: p for p in all_det.pixels}
+        self.assertIn("combat", by_key)
+        self.assertEqual(by_key["combat"].states[0].rgb, (230, 51, 51))
+        self.assertIn("druid_form:cat", by_key)
+        self.assertIn("druid_form:bear", by_key)
+        self.assertEqual(by_key["druid_form:cat"].states[0].rgb, (255, 217, 25))
+        self.assertIn("target_cues:1", by_key)
+        self.assertIn("target_cues:3", by_key)
+        self.assertNotIn("target_cues:2", by_key)
+        # Default state for TargetUI is "ok" (index 1 -> (41, 41, 41))
+        self.assertEqual(by_key["target_cues:1"].default_state_index, 1)
+        self.assertEqual(by_key["target_cues:1"].states[1].rgb, (41, 41, 41))
+
+        # Apply pixel import updating an existing state and creating a new one
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profiles_dir = root / "profiles"
+            profiles_dir.mkdir()
+            existing_combat = EventModel(
+                event_name="전투 중",
+                execute_action=False,
+                match_mode="pixel",
+                latest_position=(1, 1),
+                clicked_position=(0, 0),
+                ref_pixel_value=(1, 2, 3),
+            )
+            save_profile(profiles_dir, ProfileModel(name="p", event_list=[existing_combat]))
+            model = WorkspaceModel(
+                _FakeView(),
+                profiles_dir=profiles_dir,
+                run_sets_path=root / "run_sets.json",
+                scheduler=lambda _ms, fn: (fn(), lambda: None)[1],
+                running_getter=lambda: False,
+                settings_getter=lambda: UserSettings(language="ko"),
+                on_catalog_changed=lambda _n=None: None,
+                on_run_set_renamed=lambda _o, _n: None,
+            )
+            model.open_profile("p")
+            self.assertEqual(
+                model.suggest_glance_pixel_target_name(by_key["combat"]), "전투 중"
+            )
+            model.apply_glance_import(
+                [],
+                [
+                    GlancePixelImportPlan(by_key["combat"], state_index=0, target_name="전투 중"),
+                    GlancePixelImportPlan(by_key["target_cues:1"], state_index=1, new_name="적 효과 - 도려내기"),
+                ],
+            )
+            combat_evt = next(e for e in model.profile.event_list if e.event_name == "전투 중")
+            self.assertEqual(combat_evt.ref_pixel_value, (230, 51, 51))
+            dot_evt = next(e for e in model.profile.event_list if e.event_name == "적 효과 - 도려내기")
+            self.assertEqual(dot_evt.ref_pixel_value, (41, 41, 41))
+            self.assertFalse(dot_evt.execute_action)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,11 @@
-"""Glance 애드온 동기화(`/gl sync`) 마커 디코딩 및 게이지 자동 추출 순수 로직.
+"""Glance 애드온 동기화(`/gl sync`) 마커 디코딩 및 게이지·상태·슬롯 자동 추출 순수 로직.
 
 OS·Qt 의존이 없으며, Glance `Core/Cells.lua`의 `/gl sync` 규격과 1:1 대응한다.
-- 좌측 마커 7칸(각 4px, 행 왼쪽 바깥 2px): [magenta, cyan, yellow, id_hi, id_lo, cnt_hi, cnt_lo]
+- 좌측 마커 7칸(각 4px, 행 왼쪽 바깥 2px): [magenta, cyan, yellow, id_hi, id_lo, param_hi, param_lo]
 - 우측 마커 3칸(각 4px, 행 오른쪽 바깥 2px): [yellow, cyan, magenta]
-- 셀 본체: 홀수 칸(1, 3, ...) = 채움 색, 짝수 칸(2, 4, ...) = 빈 칸 색
+- ID 1..15: 게이지 행 (`param` = 칸 수, 홀수 칸=채움 색 / 짝수 칸=빈 칸 색)
+- ID 16..22: 단일 상태 박스 (`param` = 상태 색 수, 본체를 상태 색 세로 줄무늬로 분할)
+- ID 28..31: 다중 슬롯 창 (`param` = 최대 슬롯 수, 활성 슬롯마다 상태 색 세로 줄무늬)
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ GLANCE_SYNC_CELL_W = 4
 GLANCE_SYNC_GAP = 2
 GLANCE_LEFT_BLOCKS = 7
 GLANCE_RIGHT_BLOCKS = 3
-# ResourceUI 최대 폭 400px + 여유
+# ResourceUI 최대 폭 400px + 슬롯 창(6*64+10=394px) + 여유
 GLANCE_MAX_ROW_LOGICAL_W = 460
 
 GLANCE_PALETTE_INDEX: dict[Primary6, int] = {
@@ -49,6 +51,47 @@ class GlanceRowSpec:
         return txt(self.en_name, self.ko_name)
 
 
+@dataclass(frozen=True)
+class GlanceStateMeta:
+    key: str
+    en_label: str
+    ko_label: str
+
+    def label(self) -> str:
+        return txt(self.en_label, self.ko_label)
+
+
+@dataclass(frozen=True)
+class GlanceBoxSpec:
+    sync_id: int
+    key: str
+    en_name: str
+    ko_name: str
+    states: tuple[GlanceStateMeta, ...]
+    default_state_index: int = 0
+    # True이면 각 상태를 개별 항목으로 펼쳐 생성 후보에 올린다(예: 드루이드 변신 폼).
+    expand_states: bool = False
+    # expand_states=True일 때 기본 체크할 상태 키 집합
+    default_checked_keys: frozenset[str] = frozenset()
+
+    def default_name(self) -> str:
+        return txt(self.en_name, self.ko_name)
+
+
+@dataclass(frozen=True)
+class GlanceSlotSpec:
+    sync_id: int
+    key: str
+    en_prefix: str
+    ko_prefix: str
+    states: tuple[GlanceStateMeta, ...]
+    default_state_index: int
+    has_icon_above: bool = True
+
+    def slot_name(self, slot_index: int) -> str:
+        return f"{txt(self.en_prefix, self.ko_prefix)} {slot_index}"
+
+
 GLANCE_ROW_SPECS: dict[int, GlanceRowSpec] = {
     1: GlanceRowSpec(1, "player_health", "Health", "체력"),
     2: GlanceRowSpec(2, "player_power", "Power", "자원"),
@@ -57,6 +100,157 @@ GLANCE_ROW_SPECS: dict[int, GlanceRowSpec] = {
     5: GlanceRowSpec(5, "pet_power", "Pet Power", "소환수 자원"),
     6: GlanceRowSpec(6, "target_health", "Target Health", "적 체력"),
     7: GlanceRowSpec(7, "engaged", "Engaged Enemies", "주변 적 수"),
+    8: GlanceRowSpec(8, "threat_gauge", "Threat", "위협"),
+    9: GlanceRowSpec(9, "level_diff_gauge", "Level Diff", "레벨 차이"),
+    10: GlanceRowSpec(10, "totem_fire", "Fire Totem", "불 토템"),
+    11: GlanceRowSpec(11, "totem_earth", "Earth Totem", "대지 토템"),
+    12: GlanceRowSpec(12, "totem_water", "Water Totem", "물 토템"),
+    13: GlanceRowSpec(13, "totem_air", "Air Totem", "바람 토템"),
+    14: GlanceRowSpec(14, "hawk_1", "Hawk 1", "매 1"),
+    15: GlanceRowSpec(15, "hawk_2", "Hawk 2", "매 2"),
+}
+
+GLANCE_BOX_SPECS: dict[int, GlanceBoxSpec] = {
+    16: GlanceBoxSpec(
+        16,
+        "combat",
+        "In Combat",
+        "전투 중",
+        (
+            GlanceStateMeta("combat", "In Combat", "전투 중"),
+            GlanceStateMeta("idle", "Out of Combat", "비전투"),
+        ),
+        default_state_index=0,
+    ),
+    17: GlanceBoxSpec(
+        17,
+        "cast",
+        "Casting",
+        "시전 중",
+        (
+            GlanceStateMeta("cast", "Casting", "시전 중"),
+            GlanceStateMeta("end", "Cast Ending", "시전 막바지"),
+        ),
+        default_state_index=0,
+    ),
+    18: GlanceBoxSpec(
+        18,
+        "target_cast",
+        "Target Interruptible",
+        "적 - 차단 가능",
+        (GlanceStateMeta("kick", "Interruptible", "차단 가능"),),
+        default_state_index=0,
+    ),
+    19: GlanceBoxSpec(
+        19,
+        "auto_repeat",
+        "Ranged Auto",
+        "원거리 자동 공격",
+        (
+            GlanceStateMeta("on", "On", "켜짐"),
+            GlanceStateMeta("off", "Off", "꺼짐"),
+        ),
+        default_state_index=0,
+    ),
+    20: GlanceBoxSpec(
+        20,
+        "druid_form",
+        "Form",
+        "변신",
+        (
+            GlanceStateMeta("caster", "Form - Caster", "변신 - 인간"),
+            GlanceStateMeta("cat", "Form - Cat", "변신 - 표범"),
+            GlanceStateMeta("bear", "Form - Bear", "변신 - 곰"),
+            GlanceStateMeta("travel", "Form - Travel", "변신 - 치타"),
+            GlanceStateMeta("moonkin", "Form - Moonkin", "변신 - 달빛야수"),
+        ),
+        default_state_index=1,
+        expand_states=True,
+        default_checked_keys=frozenset({"cat", "bear"}),
+    ),
+    21: GlanceBoxSpec(
+        21,
+        "threat_box",
+        "Threat - Tanking",
+        "위협 - 탱킹",
+        (
+            GlanceStateMeta("none", "None", "없음"),
+            GlanceStateMeta("safe", "Safe", "안전"),
+            GlanceStateMeta("warn", "Warning", "경고"),
+            GlanceStateMeta("insecure", "Insecure", "불안정"),
+            GlanceStateMeta("tanking", "Tanking", "탱킹"),
+        ),
+        default_state_index=4,
+    ),
+    22: GlanceBoxSpec(
+        22,
+        "level_diff_box",
+        "Level Diff",
+        "레벨 차이",
+        (
+            GlanceStateMeta("trivial", "Trivial", "낮음"),
+            GlanceStateMeta("easy", "Easy", "쉬움"),
+            GlanceStateMeta("fair", "Fair", "보통"),
+            GlanceStateMeta("difficult", "Difficult", "어려움"),
+            GlanceStateMeta("impossible", "Impossible", "위험"),
+        ),
+        default_state_index=3,
+    ),
+}
+
+GLANCE_SLOT_SPECS: dict[int, GlanceSlotSpec] = {
+    28: GlanceSlotSpec(
+        28,
+        "target_cues",
+        "Target Effect",
+        "적 효과",
+        (
+            GlanceStateMeta("none", "Missing", "없음"),
+            GlanceStateMeta("ok", "Active", "유지 중"),
+            GlanceStateMeta("warn", "Ending", "곧 만료"),
+        ),
+        default_state_index=1,
+        has_icon_above=True,
+    ),
+    29: GlanceSlotSpec(
+        29,
+        "cooldowns",
+        "Ready",
+        "가능",
+        (
+            GlanceStateMeta("ready", "Ready", "사용 가능"),
+            GlanceStateMeta("soon", "Soon", "곧 가능"),
+            GlanceStateMeta("blocked", "Blocked", "사용 불가"),
+        ),
+        default_state_index=0,
+        has_icon_above=True,
+    ),
+    30: GlanceSlotSpec(
+        30,
+        "self_auras",
+        "Self Effect",
+        "내 효과",
+        (
+            GlanceStateMeta("none", "Missing", "없음"),
+            GlanceStateMeta("ok", "Active", "유지 중"),
+            GlanceStateMeta("warn", "Ending", "곧 만료"),
+        ),
+        default_state_index=1,
+        has_icon_above=True,
+    ),
+    31: GlanceSlotSpec(
+        31,
+        "range",
+        "Range",
+        "사거리",
+        (
+            GlanceStateMeta("in", "In Range", "사거리 안"),
+            GlanceStateMeta("out", "Out of Range", "사거리 밖"),
+            GlanceStateMeta("close", "Too Close", "최소 사거리"),
+        ),
+        default_state_index=0,
+        has_icon_above=False,
+    ),
 }
 
 
@@ -76,6 +270,40 @@ class DetectedGlanceGauge:
     row_rect: tuple[int, int, int, int]
     # 모든 측정점이 홀수=채움 색, 짝수=빈 칸 색으로 정확히 일치하는지 여부
     verified: bool
+
+
+@dataclass(frozen=True)
+class GlanceStateOption:
+    """상태 박스·슬롯에서 추출된 상태별 색상 선택지."""
+
+    key: str
+    label: str
+    rgb: RGB
+
+
+@dataclass(frozen=True)
+class DetectedGlancePixel:
+    """화면에서 감지된 Glance 픽셀 상태(단일 상태 박스 또는 주문/사거리 슬롯) 1건."""
+
+    sync_id: int
+    item_key: str
+    category: Literal["box", "slot"]
+    default_name: str
+    position: Position
+    states: tuple[GlanceStateOption, ...]
+    default_state_index: int
+    # 썸네일 크롭 영역 (화면 절대 좌표: left, top, width, height)
+    crop_rect: tuple[int, int, int, int]
+    default_checked: bool = True
+    slot_index: int | None = None
+    # 자동 매칭용 영문/한글 후보 이름
+    match_aliases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DetectedGlanceAll:
+    gauges: tuple[DetectedGlanceGauge, ...] = ()
+    pixels: tuple[DetectedGlancePixel, ...] = ()
 
 
 def classify_glance_primary(rgb: Sequence[int] | None) -> Primary6 | None:
@@ -153,16 +381,200 @@ def _find_right_marker(
     return None
 
 
-def find_glance_gauges_in_image(
+def _decode_gauge_row(
+    spec: GlanceRowSpec,
+    cells: int,
+    row_left: int,
+    row_right: int,
+    top_y: int,
+    row_h: int,
+    cy: int,
+    scale: float,
+    sample_rgb: Callable[[int, int], RGB | None],
+) -> DetectedGlanceGauge | None:
+    if not (MIN_GAUGE_CELLS <= cells <= min(35, MAX_GAUGE_CELLS)):
+        return None
+    row_w = row_right - row_left + 1
+    if row_w < cells * 2:
+        return None
+    cell_gap = (1 if cells > 10 else 2) * scale
+    cell_w = (row_w - (cells - 1) * cell_gap) / cells
+    if cell_w < 1.0:
+        return None
+
+    x0 = int(round(row_left + cell_w / 2.0))
+    x1 = int(round(row_left + cell_w + cell_gap + cell_w / 2.0))
+    x_last = int(round(row_right - cell_w / 2.0))
+
+    fill_rgb = sample_rgb(x0, cy)
+    empty_rgb = sample_rgb(x1, cy)
+    if fill_rgb is None or empty_rgb is None or fill_rgb == empty_rgb:
+        return None
+
+    start_pos = (x0, cy)
+    end_pos = (x_last, cy)
+    pts = gauge_cell_points(start_pos, end_pos, cells)
+    verified = all(
+        sample_rgb(px, py) == (fill_rgb if idx % 2 == 0 else empty_rgb)
+        for idx, (px, py) in enumerate(pts)
+    )
+    return DetectedGlanceGauge(
+        sync_id=spec.sync_id,
+        row_key=spec.row_key,
+        default_name=spec.default_name(),
+        cells=cells,
+        start_position=start_pos,
+        end_position=end_pos,
+        fill_rgb=fill_rgb,
+        empty_rgb=empty_rgb,
+        row_rect=(row_left, top_y, row_w, row_h),
+        verified=verified,
+    )
+
+
+def _decode_box_row(
+    spec: GlanceBoxSpec,
+    count: int,
+    row_left: int,
+    row_right: int,
+    top_y: int,
+    row_h: int,
+    cy: int,
+    sample_rgb: Callable[[int, int], RGB | None],
+) -> list[DetectedGlancePixel]:
+    row_w = row_right - row_left + 1
+    expected = len(spec.states)
+    if count != expected or row_w < max(4, expected * 2):
+        return []
+    stripe_w = row_w / expected
+    options: list[GlanceStateOption] = []
+    for idx, meta in enumerate(spec.states):
+        sx = int(round(row_left + (idx + 0.5) * stripe_w))
+        rgb = sample_rgb(sx, cy)
+        if rgb is None:
+            return []
+        options.append(GlanceStateOption(key=meta.key, label=meta.label(), rgb=rgb))
+
+    center = (row_left + row_w // 2, cy)
+    crop = (row_left, top_y, row_w, row_h)
+    if spec.expand_states:
+        out: list[DetectedGlancePixel] = []
+        for meta, opt in zip(spec.states, options, strict=True):
+            out.append(
+                DetectedGlancePixel(
+                    sync_id=spec.sync_id,
+                    item_key=f"{spec.key}:{meta.key}",
+                    category="box",
+                    default_name=opt.label,
+                    position=center,
+                    states=(opt,),
+                    default_state_index=0,
+                    crop_rect=crop,
+                    default_checked=meta.key in spec.default_checked_keys,
+                    match_aliases=(meta.en_label, meta.ko_label),
+                )
+            )
+        return out
+
+    return [
+        DetectedGlancePixel(
+            sync_id=spec.sync_id,
+            item_key=spec.key,
+            category="box",
+            default_name=spec.default_name(),
+            position=center,
+            states=tuple(options),
+            default_state_index=spec.default_state_index,
+            crop_rect=crop,
+            default_checked=True,
+            match_aliases=(spec.en_name, spec.ko_name),
+        )
+    ]
+
+
+def _decode_slot_row(
+    spec: GlanceSlotSpec,
+    max_slots: int,
+    row_left: int,
+    row_right: int,
+    top_y: int,
+    row_h: int,
+    cy: int,
+    scale: float,
+    sample_rgb: Callable[[int, int], RGB | None],
+) -> list[DetectedGlancePixel]:
+    row_w = row_right - row_left + 1
+    if max_slots < 1 or max_slots > 12 or row_w < max_slots * 4:
+        return []
+    gap_px = 2.0 * scale
+    slot_w = (row_w - (max_slots - 1) * gap_px) / max_slots
+    if slot_w < 3.0:
+        return []
+    n_states = len(spec.states)
+    stripe_w = slot_w / n_states
+
+    results: list[DetectedGlancePixel] = []
+    for slot_idx in range(max_slots):
+        s_left = row_left + slot_idx * (slot_w + gap_px)
+        rgbs: list[RGB] = []
+        valid = True
+        for st_idx in range(n_states):
+            sx = int(round(s_left + (st_idx + 0.5) * stripe_w))
+            rgb = sample_rgb(sx, cy)
+            if rgb is None:
+                valid = False
+                break
+            rgbs.append(rgb)
+        # 빈 슬롯은 줄무늬가 그려지지 않아 세 지점이 모두 동일한 배경색으로 읽힌다.
+        if not valid or len(set(rgbs)) < 2:
+            continue
+
+        options = tuple(
+            GlanceStateOption(key=meta.key, label=meta.label(), rgb=rgb)
+            for meta, rgb in zip(spec.states, rgbs, strict=True)
+        )
+        cx = int(round(s_left + slot_w / 2.0))
+        slot_num = slot_idx + 1
+        if spec.has_icon_above:
+            icon_h = int(round(slot_w)) + int(round(2.0 * scale))
+            crop_top = max(0, top_y - icon_h)
+            crop_h = (top_y + row_h) - crop_top
+        else:
+            crop_top = top_y
+            crop_h = row_h
+        crop_rect = (int(round(s_left)), crop_top, max(1, int(round(slot_w))), crop_h)
+        results.append(
+            DetectedGlancePixel(
+                sync_id=spec.sync_id,
+                item_key=f"{spec.key}:{slot_num}",
+                category="slot",
+                default_name=spec.slot_name(slot_num),
+                position=(cx, cy),
+                states=options,
+                default_state_index=spec.default_state_index,
+                crop_rect=crop_rect,
+                default_checked=True,
+                slot_index=slot_num,
+                match_aliases=(
+                    f"{spec.en_prefix} {slot_num}",
+                    f"{spec.ko_prefix} {slot_num}",
+                ),
+            )
+        )
+    return results
+
+
+def find_glance_all_in_image(
     width: int,
     height: int,
     sample_rgb: Callable[[int, int], RGB | None],
-) -> list[DetectedGlanceGauge]:
-    """화면 전체에서 Glance `/gl sync` 마커를 스캔해 감지된 게이지 목록을 반환한다."""
+) -> DetectedGlanceAll:
+    """화면 전체에서 Glance `/gl sync` 마커를 스캔해 게이지·상태 박스·슬롯을 모두 반환한다."""
     if width < 40 or height < 4:
-        return []
+        return DetectedGlanceAll()
 
-    found_by_id: dict[int, DetectedGlanceGauge] = {}
+    gauges_by_id: dict[int, DetectedGlanceGauge] = {}
+    pixels_by_id: dict[int, list[DetectedGlancePixel]] = {}
 
     for y in range(1, height - 1, 2):
         x = 0
@@ -189,7 +601,6 @@ def find_glance_gauges_in_image(
             if not (2 <= cw <= 24):
                 continue
 
-            # 시그니처 2·3번째 칸(cyan, yellow) 확인
             c1 = classify_glance_primary(
                 sample_rgb(run_start + int(round(cw * 1.5)), y)
             )
@@ -201,7 +612,6 @@ def find_glance_gauges_in_image(
             if c2 != GLANCE_LEFT_SIG[2]:
                 continue
 
-            # 세로 범위(top_y..bot_y) 측정
             mid_x = run_start + cw // 2
             top_y = y
             while (
@@ -222,7 +632,6 @@ def find_glance_gauges_in_image(
                 continue
             cy = (top_y + bot_y) // 2
 
-            # 좌측 마커 4~7번째 칸 디코딩: id_hi, id_lo, cnt_hi, cnt_lo
             digits: list[int] = []
             last_color: Primary6 | None = None
             for block_idx in range(3, GLANCE_LEFT_BLOCKS):
@@ -238,16 +647,16 @@ def find_glance_gauges_in_image(
                 continue
 
             sync_id = digits[0] * 6 + digits[1]
-            cells = digits[2] * 6 + digits[3]
-            spec = GLANCE_ROW_SPECS.get(sync_id)
-            if (
-                spec is None
-                or sync_id in found_by_id
-                or not (MIN_GAUGE_CELLS <= cells <= min(35, MAX_GAUGE_CELLS))
-            ):
+            param = digits[2] * 6 + digits[3]
+            if sync_id in gauges_by_id or sync_id in pixels_by_id:
                 continue
 
-            # 좌측 마커 7번째 칸의 실제 오른쪽 끝을 측정해 비정수 스케일 정밀 추정
+            gauge_spec = GLANCE_ROW_SPECS.get(sync_id)
+            box_spec = GLANCE_BOX_SPECS.get(sync_id)
+            slot_spec = GLANCE_SLOT_SPECS.get(sync_id)
+            if gauge_spec is None and box_spec is None and slot_spec is None:
+                continue
+
             est_last_mid = run_start + int(round(6.5 * cw))
             left_end = est_last_mid
             while (
@@ -260,7 +669,6 @@ def find_glance_gauges_in_image(
                 continue
             eff_cw = GLANCE_SYNC_CELL_W * scale
 
-            # 우측 종료 마커 탐색
             right_start = _find_right_marker(
                 width,
                 cy,
@@ -272,48 +680,42 @@ def find_glance_gauges_in_image(
             if right_start is None:
                 continue
 
-            # 행 본체 좌·우 경계 계산
             outer_gap = int(round(GLANCE_SYNC_GAP * scale))
             row_left = left_end + 1 + outer_gap
             row_right = right_start - 1 - outer_gap
-            row_w = row_right - row_left + 1
-            if row_w < cells * 2:
+            if row_right <= row_left:
                 continue
 
-            # Glance Cells.Layout 수식으로 첫 칸·2번 칸·마지막 칸 중심 계산
-            cell_gap = (1 if cells > 10 else 2) * scale
-            cell_w = (row_w - (cells - 1) * cell_gap) / cells
-            if cell_w < 1.0:
-                continue
+            if gauge_spec is not None:
+                g = _decode_gauge_row(
+                    gauge_spec, param, row_left, row_right, top_y, row_h, cy, scale, sample_rgb
+                )
+                if g is not None:
+                    gauges_by_id[sync_id] = g
+            elif box_spec is not None:
+                px_items = _decode_box_row(
+                    box_spec, param, row_left, row_right, top_y, row_h, cy, sample_rgb
+                )
+                if px_items:
+                    pixels_by_id[sync_id] = px_items
+            elif slot_spec is not None:
+                px_items = _decode_slot_row(
+                    slot_spec, param, row_left, row_right, top_y, row_h, cy, scale, sample_rgb
+                )
+                if px_items:
+                    pixels_by_id[sync_id] = px_items
 
-            x0 = int(round(row_left + cell_w / 2.0))
-            x1 = int(round(row_left + cell_w + cell_gap + cell_w / 2.0))
-            x_last = int(round(row_right - cell_w / 2.0))
+    gauges = tuple(gauges_by_id[k] for k in sorted(gauges_by_id))
+    pixels: list[DetectedGlancePixel] = []
+    for k in sorted(pixels_by_id):
+        pixels.extend(pixels_by_id[k])
+    return DetectedGlanceAll(gauges=gauges, pixels=tuple(pixels))
 
-            fill_rgb = sample_rgb(x0, cy)
-            empty_rgb = sample_rgb(x1, cy)
-            if fill_rgb is None or empty_rgb is None or fill_rgb == empty_rgb:
-                continue
 
-            start_pos = (x0, cy)
-            end_pos = (x_last, cy)
-            pts = gauge_cell_points(start_pos, end_pos, cells)
-            verified = all(
-                sample_rgb(px, py) == (fill_rgb if idx % 2 == 0 else empty_rgb)
-                for idx, (px, py) in enumerate(pts)
-            )
-
-            found_by_id[sync_id] = DetectedGlanceGauge(
-                sync_id=sync_id,
-                row_key=spec.row_key,
-                default_name=spec.default_name(),
-                cells=cells,
-                start_position=start_pos,
-                end_position=end_pos,
-                fill_rgb=fill_rgb,
-                empty_rgb=empty_rgb,
-                row_rect=(row_left, top_y, row_w, row_h),
-                verified=verified,
-            )
-
-    return [found_by_id[k] for k in sorted(found_by_id)]
+def find_glance_gauges_in_image(
+    width: int,
+    height: int,
+    sample_rgb: Callable[[int, int], RGB | None],
+) -> list[DetectedGlanceGauge]:
+    """화면 전체에서 Glance `/gl sync` 마커를 스캔해 감지된 게이지 목록을 반환한다."""
+    return list(find_glance_all_in_image(width, height, sample_rgb).gauges)
