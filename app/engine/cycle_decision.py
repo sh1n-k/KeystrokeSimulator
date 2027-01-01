@@ -62,6 +62,7 @@ def resolve_effective_states(
     hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
     hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
     | None = None,
+    hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
     now: float = 0.0,
 ) -> dict[str, bool]:
     """
@@ -76,6 +77,7 @@ def resolve_effective_states(
     visiting: set[str] = set()
     hp_snaps = hexparty_snapshots or {}
     hp_hists = hexparty_histories or {}
+    hp_unit_cool = hexparty_unit_cooling or {}
 
     def resolve(name: str) -> bool:
         if name in resolved:
@@ -129,6 +131,7 @@ def resolve_effective_states(
                 hp_snaps.get(hp_action.source),
                 hp_hists.get(hp_action.source, {}),
                 now,
+                blocked_units=hp_unit_cool.get(name, ()),
             )
             if target_unit is None:
                 resolved[name] = False
@@ -230,6 +233,8 @@ def _resolve_dynamic_hexparty_key(
     hp_snaps: Mapping[str, HexPartySnapshot],
     hp_hists: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]],
     now: float,
+    *,
+    blocked_units: Collection[str] = (),
 ) -> EventData | None:
     hp_action = evt.get("hp_action")
     if hp_action is None:
@@ -239,6 +244,7 @@ def _resolve_dynamic_hexparty_key(
         hp_snaps.get(hp_action.source),
         hp_hists.get(hp_action.source, {}),
         now,
+        blocked_units=blocked_units,
     )
     if unit is None:
         return None
@@ -275,6 +281,7 @@ def decide_cycle(
     hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
     hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
     | None = None,
+    hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
     now: float = 0.0,
 ) -> tuple[dict[str, bool], list[EventData]]:
     """한 사이클의 (유효 상태, 키를 실행할 동작).
@@ -290,6 +297,7 @@ def decide_cycle(
             match_states[evt["name"]] = True
     hp_snaps = hexparty_snapshots or {}
     hp_hists = hexparty_histories or {}
+    hp_unit_cool = hexparty_unit_cooling or {}
     states = resolve_effective_states(
         events,
         match_states,
@@ -299,6 +307,7 @@ def decide_cycle(
         gauge_dropping=gauge_dropping,
         hexparty_snapshots=hp_snaps,
         hexparty_histories=hp_hists,
+        hexparty_unit_cooling=hp_unit_cool,
         now=now,
     )
     sources_by_name = {
@@ -312,7 +321,12 @@ def decide_cycle(
             and evt["name"] not in cooling
         ):
             resolved_evt = _resolve_dynamic_hexparty_key(
-                evt, sources_by_name, hp_snaps, hp_hists, now
+                evt,
+                sources_by_name,
+                hp_snaps,
+                hp_hists,
+                now,
+                blocked_units=hp_unit_cool.get(evt["name"], ()),
             )
             if resolved_evt is not None:
                 executable.append(resolved_evt)

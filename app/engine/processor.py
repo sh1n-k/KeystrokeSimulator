@@ -192,6 +192,8 @@ class KeystrokeProcessor:
         self._unsupported_key_warned: set[str] = set()
         # 동작 이름 → 다시 누를 수 있는 시각(time.monotonic). 실행 루프에서만 쓴다.
         self._cooldown_until: dict[str, float] = {}
+        # (동작 이름, HexParty 유닛) → 대상별 쿨다운 종료 시각(time.monotonic).
+        self._hp_unit_cooldown_until: dict[tuple[str, str], float] = {}
         self._init_gauge_state()
         self._init_hexparty_state()
 
@@ -1065,6 +1067,13 @@ class KeystrokeProcessor:
         cooling = {
             name for name, until in self._cooldown_until.items() if until > now
         }
+        hp_unit_cooling: dict[str, set[str]] = {}
+        unit_cooldowns: dict[tuple[str, str], float] = getattr(
+            self, "_hp_unit_cooldown_until", {}
+        )
+        for (evt_name, unit), until in unit_cooldowns.items():
+            if until > now:
+                hp_unit_cooling.setdefault(evt_name, set()).add(unit)
         local_states, final_events = decide_cycle(
             self.event_data_list,
             local_match_states,
@@ -1075,6 +1084,7 @@ class KeystrokeProcessor:
             cooling=cooling,
             hexparty_snapshots=getattr(self, "hexparty_snapshots", {}),
             hexparty_histories=getattr(self, "_hexparty_history", {}),
+            hexparty_unit_cooling=hp_unit_cooling,
             now=now,
         )
 
@@ -1327,6 +1337,20 @@ class KeystrokeProcessor:
             cooldown_s = evt.get("cooldown_s", 0.0)
             if cooldown_s > 0:
                 self._start_cooldown(evt, cooldown_s)
+            hp_action = evt.get("hp_action")
+            selected_unit = evt.get("hp_selected_unit")
+            if (
+                hp_action is not None
+                and hp_action.unit_cooldown_ms > 0
+                and selected_unit
+            ):
+                unit_cooldowns = getattr(self, "_hp_unit_cooldown_until", None)
+                if unit_cooldowns is None:
+                    unit_cooldowns = {}
+                    self._hp_unit_cooldown_until = unit_cooldowns
+                unit_cooldowns[(evt["name"], selected_unit)] = (
+                    time.monotonic() + hp_action.unit_cooldown_ms / 1000.0
+                )
 
     def _emit_key_pressed(self, name: str, key: str) -> None:
         callback = self._on_key_pressed

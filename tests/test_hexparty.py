@@ -335,6 +335,7 @@ class TestHexPartyProtocol(unittest.TestCase):
                 max_pct=75,
                 tank_weight_pct=10,
                 binding_mode="target_then_skill",
+                unit_cooldown_ms=10000,
             ),
         )
         profile = ProfileModel(name="Healer", event_list=[src, heal])
@@ -343,6 +344,7 @@ class TestHexPartyProtocol(unittest.TestCase):
         self.assertEqual(reloaded.event_list[0].hexparty_target_delay_ms, 50)
         self.assertEqual(reloaded.event_list[0].hexparty_target_keys["party1"], "f2")
         self.assertEqual(reloaded.event_list[1].hexparty_action.tank_weight_pct, 10)  # type: ignore[union-attr]
+        self.assertEqual(reloaded.event_list[1].hexparty_action.unit_cooldown_ms, 10000)  # type: ignore[union-attr]
 
         rename_condition_references(reloaded.event_list, "HP", "PartyHP")
         self.assertEqual(reloaded.event_list[1].hexparty_conditions[0].source, "PartyHP")
@@ -357,6 +359,36 @@ class TestHexPartyProtocol(unittest.TestCase):
         remove_condition_references(reloaded.event_list, "PartyHP")
         self.assertEqual(reloaded.event_list[1].hexparty_conditions, [])
         self.assertIsNone(reloaded.event_list[1].hexparty_action)
+
+    def test_unit_cooldown_skips_cooling_unit_and_picks_next(self) -> None:
+        snap = HexPartySnapshot(
+            valid=True,
+            power_scope="none",
+            units={
+                "player": HexPartyUnitReading("player", "ok", "HEALER", hp_pct=80),
+                "party1": HexPartyUnitReading("party1", "ok", "TANK", hp_pct=60),
+                "party2": HexPartyUnitReading("party2", "ok", "OTHER", hp_pct=70),
+            },
+        )
+        action = HexPartyAction(
+            source="HP", max_pct=85, unit_cooldown_ms=10000
+        )
+        self.assertEqual(evaluate_hexparty_action(action, snap, {}, 1.0), "party1")
+        self.assertEqual(
+            evaluate_hexparty_action(action, snap, {}, 1.0, blocked_units={"party1"}),
+            "party2",
+        )
+        self.assertEqual(
+            evaluate_hexparty_action(
+                action, snap, {}, 1.0, blocked_units={"party1", "party2"}
+            ),
+            "player",
+        )
+        self.assertIsNone(
+            evaluate_hexparty_action(
+                action, snap, {}, 1.0, blocked_units={"party1", "party2", "player"}
+            )
+        )
 
 
 if __name__ == "__main__":

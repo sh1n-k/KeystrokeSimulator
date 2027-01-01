@@ -6,7 +6,7 @@ OS·Qt 의존이 없으며, HexParty v0.3.0(Util.lua / Swatch.lua / Core.lua)의
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -124,6 +124,7 @@ class HexPartyAction:
     tank_weight_pct: int = 0
     binding_mode: ActionBindingMode = "unit_keys"
     unit_keys: tuple[tuple[str, str], ...] = ()
+    unit_cooldown_ms: int = 0
 
     def unit_key_map(self) -> dict[str, str]:
         return {u: k for u, k in self.unit_keys if u in HEXPARTY_UNITS and k.strip()}
@@ -630,10 +631,13 @@ def evaluate_hexparty_action(
     snapshot: HexPartySnapshot | None,
     histories: Mapping[tuple[str, str], Sequence[HistoryEntry]],
     now: float,
+    *,
+    blocked_units: Collection[str] = (),
 ) -> str | None:
     """동적 대상 선택 동작의 최종 대상 유닛 반환(없으면 None).
 
     필터는 실제 %로 거르고, 우선순위 비교 시에만 탱커 가중치를 적용한다.
+    `blocked_units`에 포함된 유닛(대상별 쿨다운 중)은 후보에서 제외한다.
     """
     if snapshot is None or not snapshot.valid:
         return None
@@ -642,6 +646,8 @@ def evaluate_hexparty_action(
     candidates: list[tuple[int, int, int, str]] = []
 
     for idx, unit in enumerate(HEXPARTY_UNITS):
+        if unit in blocked_units:
+            continue
         if action.scope == "non_self" and unit == "player":
             continue
         reading = snapshot.units.get(unit)
@@ -732,6 +738,14 @@ def hexparty_action_text(action: HexPartyAction) -> str:
         parts.append(f"{sign}{action.delta_pct}%")
     if action.tank_weight_pct > 0:
         parts.append(txt("T-{w}%", "탱-{w}%", w=action.tank_weight_pct))
+    if action.unit_cooldown_ms > 0:
+        parts.append(
+            txt(
+                "{s:.1f}s/unit",
+                "{s:.1f}초/대상",
+                s=action.unit_cooldown_ms / 1000.0,
+            )
+        )
     return " ".join(parts)
 
 

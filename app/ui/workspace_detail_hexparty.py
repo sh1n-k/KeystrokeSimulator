@@ -280,6 +280,20 @@ class HexPartySectionMixin(DetailPanelBase):
         self.spin_hp_act_tank_weight.valueChanged.connect(self._on_hp_action_changed)
         form.addRow(txt("Tank weight", "탱커 가중치"), self.spin_hp_act_tank_weight)
 
+        self.spin_hp_act_unit_cd = QSpinBox(self.hp_action_body)
+        self.spin_hp_act_unit_cd.setRange(0, 60000)
+        self.spin_hp_act_unit_cd.setSingleStep(500)
+        self.spin_hp_act_unit_cd.setSpecialValueText(txt("None", "없음"))
+        self.spin_hp_act_unit_cd.setSuffix(" ms")
+        self.spin_hp_act_unit_cd.setToolTip(
+            txt(
+                "Minimum time before casting again on the same party member (other members can still be healed immediately).",
+                "같은 파티원에게 다시 시전하기까지 기다리는 시간입니다(다른 파티원은 바로 시전 가능).",
+            )
+        )
+        self.spin_hp_act_unit_cd.valueChanged.connect(self._on_hp_action_changed)
+        form.addRow(txt("Per-unit cooldown", "대상별 쿨다운"), self.spin_hp_act_unit_cd)
+
         self.combo_hp_act_binding = QComboBox(self.hp_action_body)
         self.combo_hp_act_binding.addItem(
             txt("Per-unit macro key (1 key)", "유닛별 1키 매크로"), "unit_keys"
@@ -448,6 +462,7 @@ class HexPartySectionMixin(DetailPanelBase):
                 self.spin_hp_act_window.setValue(action.delta_window_ms)
                 self._set_combo_data(self.combo_hp_act_select, action.select_by)
                 self.spin_hp_act_tank_weight.setValue(action.tank_weight_pct)
+                self.spin_hp_act_unit_cd.setValue(action.unit_cooldown_ms)
                 self._set_combo_data(self.combo_hp_act_binding, action.binding_mode)
                 self.hp_unit_keys_widget.setVisible(action.binding_mode == "unit_keys")
                 uk_map = action.unit_key_map()
@@ -593,5 +608,6 @@ class HexPartySectionMixin(DetailPanelBase):
             tank_weight_pct=self.spin_hp_act_tank_weight.value(),
             binding_mode=self.combo_hp_act_binding.currentData() or "unit_keys",
             unit_keys=unit_keys,
+            unit_cooldown_ms=self.spin_hp_act_unit_cd.value(),
         )
         self.model.set_hexparty_action(self.current, action)

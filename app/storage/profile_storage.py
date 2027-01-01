@@ -446,6 +446,9 @@ def _to_hexparty_action(v: object) -> HexPartyAction | None:
         ),
         binding_mode=binding_mode,  # type: ignore[arg-type]
         unit_keys=tuple(sorted(unit_keys_dict.items())),
+        unit_cooldown_ms=_clamped_int(
+            raw.get("unit_cooldown_ms", 0), 0, 0, MAX_COOLDOWN_MS
+        ),
     )
 
 
@@ -465,6 +468,7 @@ def _hexparty_action_to_dict(action: HexPartyAction | None) -> dict[str, object]
         "tank_weight_pct": int(action.tank_weight_pct),
         "binding_mode": action.binding_mode,
         "unit_keys": action.unit_key_map(),
+        "unit_cooldown_ms": int(action.unit_cooldown_ms),
     }
 
 
