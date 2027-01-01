@@ -221,12 +221,21 @@ class WorkspaceWindow(QMainWindow):
             )
         )
         self.btn_add_gauge.clicked.connect(self.add_gauge)
+        self.btn_add_hexparty = QPushButton("＋ HexParty")
+        self.btn_add_hexparty.setToolTip(
+            txt(
+                "Add a HexParty party HP/MP source (auto-locates on screen).",
+                "HexParty 파티 체력/자원 소스를 추가합니다(화면 자동 탐색 지원).",
+            )
+        )
+        self.btn_add_hexparty.clicked.connect(self.add_hexparty)
         self.btn_add_rule = QPushButton(txt("＋ Action", "＋ 동작"))
         self.btn_add_rule.clicked.connect(self.add_rule)
         for button in (
             self.btn_sort,
             self.btn_add_signal,
             self.btn_add_gauge,
+            self.btn_add_hexparty,
             self.btn_add_rule,
         ):
             button.setAutoDefault(False)
@@ -669,6 +678,9 @@ class WorkspaceWindow(QMainWindow):
     def add_gauge(self) -> None:
         """게이지는 첫 칸 캡처로 만든다. 마지막 칸은 상세 패널에서 지정한다."""
         self._open_new_event_hud(self.model.next_gauge_name(), self.model.add_gauge)
+
+    def add_hexparty(self) -> None:
+        self.model.add_hexparty()
 
     def _open_new_event_hud(
         self, name: str, add: Callable[[str, CaptureResult, str], object]

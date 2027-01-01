@@ -3,6 +3,12 @@ from typing import TypeAlias
 
 from PIL import Image
 
+from app.domain.hexparty import (
+    HEXPARTY_DEFAULT_TARGET_DELAY_MS,
+    HexPartyAction,
+    HexPartyCondition,
+)
+
 Position: TypeAlias = tuple[int, int]
 ColorTuple: TypeAlias = tuple[int, ...]
 ModificationKeyConfig: TypeAlias = dict[str, bool | str]
@@ -91,9 +97,20 @@ class EventModel:
     gauge_drop_cells: int = 3
     # 게이지 조건 목록: { '게이지_이벤트_이름': GaugeCondition }
     gauge_conditions: dict[str, GaugeCondition] = field(default_factory=lambda: {})
+    # HexParty(match_mode='hexparty'): HP 핵심 영역 좌상단(latest+clicked)과 우하단,
+    # 방식 2 공용 타겟 키(player, party1..4)와 타겟→스킬 지연(ms).
+    hexparty_end_position: Position | None = None
+    hexparty_target_keys: dict[str, str] = field(default_factory=lambda: {})
+    hexparty_target_delay_ms: int = HEXPARTY_DEFAULT_TARGET_DELAY_MS
+    # 동작·파생 상태용 HexParty 조건 목록과 동적 대상 선택 설정
+    hexparty_conditions: list[HexPartyCondition] = field(default_factory=lambda: [])
+    hexparty_action: HexPartyAction | None = None
 
     def is_gauge(self) -> bool:
         return self.match_mode == "gauge"
+
+    def is_hexparty(self) -> bool:
+        return self.match_mode == "hexparty"
 
     def gauge_colors_clash(self) -> bool:
         """빈 칸 색이 채움 색과 같으면 빈 칸이 모두 칠해진 칸으로 읽힌다."""
@@ -111,8 +128,14 @@ class EventModel:
         이벤트의 조건으로만 쓰인다.
         """
         return (
-            (bool(self.conditions) or bool(self.gauge_conditions))
+            (
+                bool(self.conditions)
+                or bool(self.gauge_conditions)
+                or bool(self.hexparty_conditions)
+                or self.hexparty_action is not None
+            )
             and not self.is_gauge()
+            and not self.is_hexparty()
             and self.latest_position is None
             and self.clicked_position is None
         )
@@ -128,6 +151,8 @@ class EventModel:
         processor 로드(`KeystrokeProcessor._init_event_data`), 작업 공간 배지
         (`event_issues`)가 함께 쓴다. 사용 여부(`use_event`)와 키 유무는 보지 않는다.
         """
+        if self.is_hexparty():
+            return True
         if self.is_screenless_input():
             return True
         if self.latest_position is None or self.clicked_position is None:

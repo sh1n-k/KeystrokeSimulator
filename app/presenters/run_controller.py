@@ -21,12 +21,13 @@ from app.domain.runtime_toggle import (
     normalize_runtime_toggle_trigger,
     runtime_toggle_member_count,
 )
-from app.engine.processor import GaugeReading, KeystrokeProcessor
+from app.engine.processor import GaugeReading, HexPartyReading, KeystrokeProcessor
 from app.platform.system import ProcessUtils
 from app.presenters.run_input import RunInputController
 from app.presenters.run_readiness import RunReadinessMixin
 from app.presenters.run_support import (
     gauge_readings_text,
+    hexparty_readings_text,
     process_name,
     push_recent_input,
     recent_input_lines,
@@ -300,6 +301,7 @@ class RunController(RunReadinessMixin):
             self.terminate_event,
             on_target_lost=self.report_target_process_lost,
             on_gauge_values=self.report_gauge_values,
+            on_hexparty_values=self.report_hexparty_values,
             on_key_pressed=self.report_key_pressed,
         )
         if not self.keystroke_processor.event_data_list:
@@ -338,6 +340,18 @@ class RunController(RunReadinessMixin):
         if not self.is_running or processor is None or processor is not self.keystroke_processor:
             return
         self.gauge_text = gauge_readings_text(readings)
+        self.host.on_gauge_values_changed()
+
+    def report_hexparty_values(self, readings: list[HexPartyReading]) -> None:
+        processor = self.keystroke_processor
+        self.router.post(lambda: self.show_hexparty_values(processor, readings))
+
+    def show_hexparty_values(
+        self, processor: KeystrokeProcessor | None, readings: list[HexPartyReading]
+    ) -> None:
+        if not self.is_running or processor is None or processor is not self.keystroke_processor:
+            return
+        self.hexparty_text = hexparty_readings_text(readings)
         self.host.on_gauge_values_changed()
 
     def report_key_pressed(self, name: str, key: str) -> None:
@@ -380,6 +394,7 @@ class RunController(RunReadinessMixin):
         self.terminate_event.set()
         self.reset_runtime_toggle_session()
         self.gauge_text = ""
+        self.hexparty_text = ""
         if platform.system() != "Darwin" or not self.settings.toggle_start_stop_mac:
             self.input.setup_event_handlers()
 

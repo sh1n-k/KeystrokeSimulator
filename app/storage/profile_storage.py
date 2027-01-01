@@ -23,6 +23,16 @@ from app.domain.gauge import (
     GAUGE_DROP_WINDOW_MIN_MS,
     gauge_condition_valid,
 )
+from app.domain.hexparty import (
+    HEXPARTY_DEFAULT_TARGET_DELAY_MS,
+    HEXPARTY_DELTA_WINDOW_MAX_MS,
+    HEXPARTY_DELTA_WINDOW_MIN_MS,
+    HEXPARTY_MAX_TANK_WEIGHT_PCT,
+    HEXPARTY_UNITS,
+    HexPartyAction,
+    HexPartyCondition,
+    hexparty_condition_valid,
+)
 from app.domain.profile_events import next_available_event_name
 from app.domain.validation import MAX_COOLDOWN_MS, normalized_event_name
 from app.domain.runtime_toggle import normalize_runtime_toggle_trigger
@@ -68,6 +78,11 @@ _EVENT_KEYS = frozenset(
         "gauge_drop_window_ms",
         "gauge_drop_cells",
         "gauge_conditions",
+        "hexparty_end_position",
+        "hexparty_target_keys",
+        "hexparty_target_delay_ms",
+        "hexparty_conditions",
+        "hexparty_action",
     }
 )
 _HELD_SCREENSHOT_KEYS = frozenset({"format", "data_b64"})
@@ -299,6 +314,160 @@ def _gauge_conditions_to_dict(
     }
 
 
+def _to_optional_pct(v: object, label: str) -> int | None:
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 100:
+        raise ValueError(f"{label} must be an integer in 0..100 or null")
+    return v
+
+
+def _to_unit_key_dict(v: object) -> dict[str, str]:
+    if v is None:
+        return {}
+    raw = as_object_dict(v)
+    if raw is None:
+        raise ValueError("unit keys must be an object")
+    out: dict[str, str] = {}
+    for k, val in raw.items():
+        if k in HEXPARTY_UNITS and isinstance(val, str) and val.strip():
+            out[k] = val.strip()
+    return out
+
+
+def _to_hexparty_conditions(v: object) -> list[HexPartyCondition]:
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise ValueError("hexparty_conditions must be a list")
+    out: list[HexPartyCondition] = []
+    for idx, item in enumerate(cast(list[object], v)):
+        raw = as_object_dict(item)
+        if raw is None:
+            raise ValueError(f"hexparty condition #{idx} must be an object")
+        source = str(raw.get("source") or "").strip()
+        target = str(raw.get("target") or "player")
+        metric = str(raw.get("metric") or "health")
+        if metric not in ("health", "power"):
+            raise ValueError(f"hexparty condition #{idx} invalid metric")
+        delta_mode_raw = raw.get("delta_mode")
+        delta_mode = (
+            str(delta_mode_raw)
+            if delta_mode_raw in ("drop", "rise")
+            else None
+        )
+        cond = HexPartyCondition(
+            source=source,
+            target=target,
+            metric="power" if metric == "power" else "health",
+            min_pct=_to_optional_pct(raw.get("min_pct"), f"hexparty cond #{idx} min_pct"),
+            max_pct=_to_optional_pct(raw.get("max_pct"), f"hexparty cond #{idx} max_pct"),
+            delta_mode="drop" if delta_mode == "drop" else ("rise" if delta_mode == "rise" else None),
+            delta_pct=_to_optional_pct(raw.get("delta_pct"), f"hexparty cond #{idx} delta_pct"),
+            delta_window_ms=_clamped_int(
+                raw.get("delta_window_ms", 1000),
+                1000,
+                HEXPARTY_DELTA_WINDOW_MIN_MS,
+                HEXPARTY_DELTA_WINDOW_MAX_MS,
+            ),
+            min_count=_clamped_int(raw.get("min_count", 1), 1, 1, len(HEXPARTY_UNITS)),
+        )
+        if not hexparty_condition_valid(cond):
+            raise ValueError(f"hexparty condition #{idx} is invalid")
+        out.append(cond)
+    return out
+
+
+def _hexparty_conditions_to_list(
+    conditions: Sequence[HexPartyCondition],
+) -> list[dict[str, object]]:
+    return [
+        {
+            "source": c.source,
+            "target": c.target,
+            "metric": c.metric,
+            "min_pct": c.min_pct,
+            "max_pct": c.max_pct,
+            "delta_mode": c.delta_mode,
+            "delta_pct": c.delta_pct,
+            "delta_window_ms": int(c.delta_window_ms),
+            "min_count": int(c.min_count),
+        }
+        for c in conditions
+    ]
+
+
+def _to_hexparty_action(v: object) -> HexPartyAction | None:
+    if v is None:
+        return None
+    raw = as_object_dict(v)
+    if raw is None:
+        raise ValueError("hexparty_action must be an object")
+    source = str(raw.get("source") or "").strip()
+    if not source:
+        raise ValueError("hexparty_action requires source")
+    scope_raw = str(raw.get("scope") or "all")
+    scope = scope_raw if scope_raw in ("all", "tank", "non_self") else "all"
+    metric = "power" if str(raw.get("metric") or "health") == "power" else "health"
+    delta_mode_raw = raw.get("delta_mode")
+    delta_mode = (
+        "drop"
+        if delta_mode_raw == "drop"
+        else ("rise" if delta_mode_raw == "rise" else None)
+    )
+    select_by = (
+        "largest_drop"
+        if str(raw.get("select_by") or "lowest_pct") == "largest_drop"
+        else "lowest_pct"
+    )
+    binding_mode = (
+        "target_then_skill"
+        if str(raw.get("binding_mode") or "unit_keys") == "target_then_skill"
+        else "unit_keys"
+    )
+    unit_keys_dict = _to_unit_key_dict(raw.get("unit_keys"))
+    return HexPartyAction(
+        source=source,
+        scope=scope,  # type: ignore[arg-type]
+        metric=metric,  # type: ignore[arg-type]
+        min_pct=_to_optional_pct(raw.get("min_pct"), "hexparty_action min_pct"),
+        max_pct=_to_optional_pct(raw.get("max_pct"), "hexparty_action max_pct"),
+        delta_mode=delta_mode,  # type: ignore[arg-type]
+        delta_pct=_to_optional_pct(raw.get("delta_pct"), "hexparty_action delta_pct"),
+        delta_window_ms=_clamped_int(
+            raw.get("delta_window_ms", 1000),
+            1000,
+            HEXPARTY_DELTA_WINDOW_MIN_MS,
+            HEXPARTY_DELTA_WINDOW_MAX_MS,
+        ),
+        select_by=select_by,  # type: ignore[arg-type]
+        tank_weight_pct=_clamped_int(
+            raw.get("tank_weight_pct", 0), 0, 0, HEXPARTY_MAX_TANK_WEIGHT_PCT
+        ),
+        binding_mode=binding_mode,  # type: ignore[arg-type]
+        unit_keys=tuple(sorted(unit_keys_dict.items())),
+    )
+
+
+def _hexparty_action_to_dict(action: HexPartyAction | None) -> dict[str, object] | None:
+    if action is None:
+        return None
+    return {
+        "source": action.source,
+        "scope": action.scope,
+        "metric": action.metric,
+        "min_pct": action.min_pct,
+        "max_pct": action.max_pct,
+        "delta_mode": action.delta_mode,
+        "delta_pct": action.delta_pct,
+        "delta_window_ms": int(action.delta_window_ms),
+        "select_by": action.select_by,
+        "tank_weight_pct": int(action.tank_weight_pct),
+        "binding_mode": action.binding_mode,
+        "unit_keys": action.unit_key_map(),
+    }
+
+
 def _normalize_loaded_event_names(profile: ProfileModel) -> bool:
     events = list(profile.event_list or [])
     if not events:
@@ -364,6 +533,13 @@ def event_to_dict(evt: EventModel) -> dict[str, object]:
         "gauge_drop_window_ms": int(evt.gauge_drop_window_ms),
         "gauge_drop_cells": int(evt.gauge_drop_cells),
         "gauge_conditions": _gauge_conditions_to_dict(evt.gauge_conditions or {}),
+        "hexparty_end_position": list(evt.hexparty_end_position or []) or None,
+        "hexparty_target_keys": dict(evt.hexparty_target_keys or {}),
+        "hexparty_target_delay_ms": int(evt.hexparty_target_delay_ms),
+        "hexparty_conditions": _hexparty_conditions_to_list(
+            evt.hexparty_conditions or ()
+        ),
+        "hexparty_action": _hexparty_action_to_dict(evt.hexparty_action),
     }
 
 
@@ -422,6 +598,16 @@ def event_from_dict(d: Mapping[str, object]) -> EventModel:
             d.get("gauge_drop_cells", 3), 3, 1, MAX_GAUGE_CELLS
         ),
         gauge_conditions=_to_gauge_conditions(d.get("gauge_conditions")),
+        hexparty_end_position=_to_xy(d.get("hexparty_end_position")),
+        hexparty_target_keys=_to_unit_key_dict(d.get("hexparty_target_keys")),
+        hexparty_target_delay_ms=_clamped_int(
+            d.get("hexparty_target_delay_ms", HEXPARTY_DEFAULT_TARGET_DELAY_MS),
+            HEXPARTY_DEFAULT_TARGET_DELAY_MS,
+            0,
+            1000,
+        ),
+        hexparty_conditions=_to_hexparty_conditions(d.get("hexparty_conditions")),
+        hexparty_action=_to_hexparty_action(d.get("hexparty_action")),
     )
 
 

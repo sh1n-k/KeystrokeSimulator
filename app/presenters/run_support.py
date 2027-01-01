@@ -16,9 +16,11 @@ from typing import Literal, NotRequired, Protocol, TypedDict, cast
 from loguru import logger
 
 from app.domain.gauge import gauge_value_text
+from app.domain.hexparty import HEXPARTY_UNITS, hexparty_unit_summary
 from app.domain.models import EventModel
 from app.domain.run_composition import NAMESPACE_SEP
-from app.engine.processor import GaugeReading
+from app.engine.processor import GaugeReading, HexPartyReading
+from app.utils.i18n import txt
 from app.storage.modkey_sets_storage import DEFAULT_MODKEY_SET_NAME
 from app.storage.run_sets_storage import CURRENT_RUN_SET_ID, upsert_run_set
 
@@ -107,7 +109,16 @@ def runnable_events(events: list[EventModel]) -> list[EventModel]:
         evt
         for evt in events
         if evt.use_event
-        and (evt.key_to_enter or evt.wait_action or not evt.execute_action)
+        and (
+            evt.key_to_enter
+            or evt.wait_action
+            or not evt.execute_action
+            or (
+                evt.hexparty_action is not None
+                and evt.hexparty_action.binding_mode == "unit_keys"
+                and bool(evt.hexparty_action.unit_key_map())
+            )
+        )
     ]
 
 
@@ -132,6 +143,23 @@ def gauge_readings_text(readings: list[GaugeReading]) -> str:
         )
         for (name, value, cells), short in zip(readings, locals_, strict=True)
     )
+
+
+def hexparty_readings_text(readings: list[HexPartyReading]) -> str:
+    """실행 창 HexParty 실시간 요약."""
+    lines: list[str] = []
+    for name, snap in readings:
+        short = name.split(NAMESPACE_SEP, 1)[-1]
+        if not snap.valid:
+            lines.append(f"{short}: {txt('not detected', '미감지')}")
+            continue
+        unit_parts = [
+            hexparty_unit_summary(snap.units[u])
+            for u in HEXPARTY_UNITS
+            if u in snap.units
+        ]
+        lines.append(f"{short} | " + " · ".join(unit_parts))
+    return "\n".join(lines)
 
 
 RECENT_INPUT_LIMIT = 10

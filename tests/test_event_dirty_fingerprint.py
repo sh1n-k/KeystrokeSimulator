@@ -3,6 +3,7 @@ import unittest
 
 from PIL import Image
 
+from app.domain.hexparty import HexPartyAction, HexPartyCondition
 from app.domain.models import EventModel, GaugeCondition
 from app.domain.profile_events import EVENT_DIRTY_FIELD_NAMES, event_fingerprint
 
@@ -62,6 +63,16 @@ def _mutated_event(field_name: str) -> EventModel:
         evt.gauge_drop_cells = 2
     elif field_name == "gauge_conditions":
         evt.gauge_conditions = {"HP": GaugeCondition(max_cells=3)}
+    elif field_name == "hexparty_end_position":
+        evt.hexparty_end_position = (83, 46)
+    elif field_name == "hexparty_target_keys":
+        evt.hexparty_target_keys = {"player": "f1"}
+    elif field_name == "hexparty_target_delay_ms":
+        evt.hexparty_target_delay_ms = 60
+    elif field_name == "hexparty_conditions":
+        evt.hexparty_conditions = [HexPartyCondition(source="HP", max_pct=70)]
+    elif field_name == "hexparty_action":
+        evt.hexparty_action = HexPartyAction(source="HP", max_pct=70)
     else:
         raise AssertionError(f"No mutation defined for field {field_name!r}")
     return evt

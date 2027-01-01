@@ -40,8 +40,9 @@ class RunState:
         self.is_running = False
         self.keystroke_processor: KeystrokeProcessor | None = None
         self.terminate_event = threading.Event()
-        # 실행 창에 보이는 게이지 현재 값. 실행 중에만 채워진다.
+        # 실행 창에 보이는 게이지·HexParty 현재 값. 실행 중에만 채워진다.
         self.gauge_text = ""
+        self.hexparty_text = ""
         # 실행 창 '최근 입력'(최신이 앞). 멈춰도 남기고 다음 시작 때 비운다.
         self.recent_inputs: list[RecentInput] = []
         self.recent_inputs_show_profile = False

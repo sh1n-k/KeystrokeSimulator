@@ -53,6 +53,7 @@ from app.ui.workspace_detail_base import (
 )
 from app.ui.workspace_detail_bulk import BulkSectionMixin
 from app.ui.workspace_detail_gauge import GaugeSectionMixin
+from app.ui.workspace_detail_hexparty import HexPartySectionMixin
 from app.ui.workspace_detail_screen import ScreenSectionMixin
 from app.utils.i18n import txt
 
@@ -63,7 +64,9 @@ if TYPE_CHECKING:
 WAIT_KEY_ITEM = "__wait__"
 
 
-class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
+class EventDetailPanel(
+    GaugeSectionMixin, HexPartySectionMixin, ScreenSectionMixin, BulkSectionMixin
+):
     def __init__(
         self,
         model: WorkspaceModel,
@@ -92,6 +95,7 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         self.point_picker: QWidget | None = None
         self.gauge_picker_ready.connect(self._show_gauge_picker)
         self.gauge_probe_done.connect(self._show_gauge_probe)
+        self.hexparty_probe_done.connect(self._show_hexparty_probe)
 
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -248,9 +252,14 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         cond_layout.addWidget(self.btn_add_cond, 0, Qt.AlignmentFlag.AlignLeft)
 
         # --- gauge conditions ---
-        self.gauge_cond_box = QWidget()
+        self.gauge_cond_box = QWidget(parent)
         self._build_gauge_conditions(self.gauge_cond_box)
         box.addWidget(self.gauge_cond_box)
+
+        # --- hexparty collapsible section (conditions + dynamic action) ---
+        self.hexparty_fold_box = QWidget(parent)
+        self._build_hexparty_fold(self.hexparty_fold_box)
+        box.addWidget(self.hexparty_fold_box)
 
         # --- used by: 이 이벤트를 조건으로 쓰는 이벤트 ---
         self.usage_box = QWidget()
@@ -305,9 +314,14 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         # --- gauge (gauge events only) ---
         # 화면(첫 칸) 뒤에 둔다: 마지막 칸·점 위치 확인이 첫 칸을 전제로 한다.
         # 상태·동작에서는 숨겨지므로 그쪽 순서는 그대로다.
-        self.gauge_box = QWidget()
+        self.gauge_box = QWidget(parent)
         self._build_gauge(self.gauge_box)
         box.addWidget(self.gauge_box)
+
+        # --- hexparty source (hexparty events only) ---
+        self.hexparty_box = QWidget(parent)
+        self._build_hexparty_source(self.hexparty_box)
+        box.addWidget(self.hexparty_box)
 
         # --- advanced ---
         self.btn_advanced = QToolButton()
@@ -412,10 +426,17 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
         try:
             is_rule = bool(event.execute_action)
             is_gauge = event.is_gauge()
+            is_hexparty = event.is_hexparty()
+            is_special_state = is_gauge or is_hexparty
             self.lbl_title.setText(event.event_name or txt("(unnamed)", "(이름 없음)"))
             for button in (self.radio_signal, self.radio_rule):
-                button.setVisible(not is_gauge)
-            self.lbl_kind_gauge.setVisible(is_gauge)
+                button.setVisible(not is_special_state)
+            self.lbl_kind_gauge.setText(
+                "HexParty (" + txt("state", "상태") + ")"
+                if is_hexparty
+                else txt("Gauge (state)", "게이지 (상태)")
+            )
+            self.lbl_kind_gauge.setVisible(is_special_state)
             if force_name or not self.entry_name.hasFocus():
                 self.entry_name.setText(event.event_name or "")
             self.radio_rule.setChecked(is_rule)
@@ -442,9 +463,15 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
             self.chk_use.setChecked(bool(event.use_event))
             self.chk_toggle.setChecked(bool(event.runtime_toggle_member))
             self.chk_toggle.setVisible(
-                bool(self.model.profile.runtime_toggle_enabled) and not is_gauge
+                bool(self.model.profile.runtime_toggle_enabled) and not is_special_state
             )
-            self.cond_box.setVisible(not is_gauge)
+            self.cond_box.setVisible(not is_special_state)
+            self.lbl_screen_section.setVisible(not is_hexparty)
+            self.lbl_thumb.setVisible(not is_hexparty)
+            self.lbl_swatch.setVisible(not is_hexparty)
+            self.lbl_screen.setVisible(not is_hexparty)
+            self.btn_capture.setVisible(not is_hexparty)
+            self.btn_clear_screen.setVisible(not is_hexparty)
             self.lbl_screen_section.setText(
                 txt("First cell", "첫 칸") if is_gauge else txt("Screen", "화면")
             )
@@ -455,12 +482,16 @@ class EventDetailPanel(GaugeSectionMixin, ScreenSectionMixin, BulkSectionMixin):
             )
             self._refresh_conditions()
             self._refresh_gauge_conditions()
+            self._refresh_hexparty()
             self._refresh_usages()
             self._refresh_gauge()
-            self._refresh_screen()
+            if not is_hexparty:
+                self._refresh_screen()
             self._refresh_advanced()
-            self.btn_advanced.setVisible(not is_gauge)
-            self.advanced.setVisible(not is_gauge and self.btn_advanced.isChecked())
+            self.btn_advanced.setVisible(not is_special_state)
+            self.advanced.setVisible(
+                not is_special_state and self.btn_advanced.isChecked()
+            )
             issues = event_issues(event)
             self.lbl_issues.setText(
                 "\n".join(f"{tokens.STATUS_WARN_ICON} {i}" for i in issues)
