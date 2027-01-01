@@ -21,7 +21,7 @@ from app.utils.i18n import txt
 RGB = tuple[int, int, int]
 Primary6 = Literal["red", "green", "blue", "cyan", "magenta", "yellow"]
 
-GLANCE_SYNC_CELL_W = 4
+GLANCE_SYNC_CELL_W = 6
 GLANCE_SYNC_GAP = 2
 GLANCE_LEFT_BLOCKS = 7
 GLANCE_RIGHT_BLOCKS = 3
@@ -335,17 +335,62 @@ def classify_glance_primary(rgb: Sequence[int] | None) -> Primary6 | None:
     return by_bits.get(bits)
 
 
-def _find_right_marker(
+def _scan_next_color_run(
+    width: int,
+    y: int,
+    start_x: int,
+    max_gap: int,
+    target: Primary6,
+    sample_rgb: Callable[[int, int], RGB | None],
+) -> tuple[int, int] | None:
+    """`start_x`부터 최대 `max_gap`px의 경계 블렌딩을 건너뛰어 `target` 색 런 `(start, end)`를 찾는다."""
+    limit = min(width - 1, start_x + max_gap)
+    x = start_x
+    while x <= limit:
+        col = classify_glance_primary(sample_rgb(x, y))
+        if col == target:
+            rs = x
+            re = x
+            while (
+                re + 1 < width
+                and classify_glance_primary(sample_rgb(re + 1, y)) == target
+            ):
+                re += 1
+            return (rs, re)
+        if col is not None:
+            return None
+        x += 1
+    return None
+
+
+def _sample_primary_near(
+    width: int,
+    cx: int,
+    cy: int,
+    sample_rgb: Callable[[int, int], RGB | None],
+) -> Primary6 | None:
+    for dx in (0, -1, 1):
+        px = cx + dx
+        if 0 <= px < width:
+            col = classify_glance_primary(sample_rgb(px, cy))
+            if col is not None:
+                return col
+    return None
+
+
+def _find_right_markers(
     width: int,
     cy: int,
     start_x: int,
     max_x: int,
-    cell_w: float,
+    pitch: float,
     sample_rgb: Callable[[int, int], RGB | None],
-) -> int | None:
-    """`cy` 행의 `start_x..max_x` 범위에서 우측 종료 마커(yellow→cyan→magenta)의 시작 x를 찾는다."""
-    min_run = max(2, int(round(cell_w * 0.55)))
-    max_run = max(min_run + 2, int(round(cell_w * 1.65)))
+) -> list[int]:
+    """`cy` 행의 `start_x..max_x` 범위에서 우측 종료 마커(yellow→cyan→magenta) 후보의 시작 x들을 찾는다."""
+    min_run = max(1, int(round(pitch * 0.35)))
+    max_run = max(min_run + 3, int(round(pitch * 1.7)))
+    blend_gap = max(2, int(round(pitch * 0.6)))
+    found: list[int] = []
     x = start_x
     limit = min(width - 3, max_x)
     while x <= limit:
@@ -370,15 +415,21 @@ def _find_right_marker(
         x = run_end + 1
         if not (min_run <= rw <= max_run):
             continue
-        c1 = classify_glance_primary(
-            sample_rgb(run_start + int(round(rw * 1.5)), cy)
+        c1 = _scan_next_color_run(
+            width, cy, run_end + 1, blend_gap, GLANCE_RIGHT_SIG[1], sample_rgb
         )
-        c2 = classify_glance_primary(
-            sample_rgb(run_start + int(round(rw * 2.5)), cy)
+        if c1 is None:
+            continue
+        c2 = _scan_next_color_run(
+            width, cy, c1[1] + 1, blend_gap, GLANCE_RIGHT_SIG[2], sample_rgb
         )
-        if c1 == GLANCE_RIGHT_SIG[1] and c2 == GLANCE_RIGHT_SIG[2]:
-            return run_start
-    return None
+        if c2 is None:
+            continue
+        span = c2[1] - run_start + 1
+        if pitch * 1.8 <= span <= pitch * 4.2:
+            found.append(run_start)
+            x = c2[1] + 1
+    return found
 
 
 def _decode_gauge_row(
@@ -598,18 +649,24 @@ def find_glance_all_in_image(
                 run_end += 1
             cw = run_end - run_start + 1
             x = run_end + 1
-            if not (2 <= cw <= 24):
+            if not (1 <= cw <= 32):
                 continue
 
-            c1 = classify_glance_primary(
-                sample_rgb(run_start + int(round(cw * 1.5)), y)
+            # 경계 안티앨리어싱을 허용하며 시그니처 2·3번째 칸(cyan, yellow) 런 탐색
+            blend_gap = max(2, int(round(cw * 0.8)))
+            c1_run = _scan_next_color_run(
+                width, y, run_end + 1, blend_gap, GLANCE_LEFT_SIG[1], sample_rgb
             )
-            if c1 != GLANCE_LEFT_SIG[1]:
+            if c1_run is None:
                 continue
-            c2 = classify_glance_primary(
-                sample_rgb(run_start + int(round(cw * 2.5)), y)
+            c2_run = _scan_next_color_run(
+                width, y, c1_run[1] + 1, blend_gap, GLANCE_LEFT_SIG[2], sample_rgb
             )
-            if c2 != GLANCE_LEFT_SIG[2]:
+            if c2_run is None:
+                continue
+            # 3칸 전체 폭(magenta 시작~yellow 끝)으로 칸 간격(pitch)을 정밀 계산
+            pitch = (c2_run[1] - run_start + 1) / 3.0
+            if not (2.0 <= pitch <= 32.0):
                 continue
 
             mid_x = run_start + cw // 2
@@ -635,10 +692,10 @@ def find_glance_all_in_image(
             digits: list[int] = []
             last_color: Primary6 | None = None
             for block_idx in range(3, GLANCE_LEFT_BLOCKS):
-                sx = run_start + int(round((block_idx + 0.5) * cw))
+                sx = run_start + int(round((block_idx + 0.5) * pitch))
                 if sx >= width:
                     break
-                col = classify_glance_primary(sample_rgb(sx, cy))
+                col = _sample_primary_near(width, sx, cy, sample_rgb)
                 if col is None:
                     break
                 digits.append(GLANCE_PALETTE_INDEX[col])
@@ -657,7 +714,7 @@ def find_glance_all_in_image(
             if gauge_spec is None and box_spec is None and slot_spec is None:
                 continue
 
-            est_last_mid = run_start + int(round(6.5 * cw))
+            est_last_mid = run_start + int(round(6.5 * pitch))
             left_end = est_last_mid
             while (
                 left_end + 1 < width
@@ -669,7 +726,7 @@ def find_glance_all_in_image(
                 continue
             eff_cw = GLANCE_SYNC_CELL_W * scale
 
-            right_start = _find_right_marker(
+            right_candidates = _find_right_markers(
                 width,
                 cy,
                 left_end + 2,
@@ -677,33 +734,68 @@ def find_glance_all_in_image(
                 eff_cw,
                 sample_rgb,
             )
-            if right_start is None:
+            if not right_candidates:
                 continue
 
             outer_gap = int(round(GLANCE_SYNC_GAP * scale))
             row_left = left_end + 1 + outer_gap
-            row_right = right_start - 1 - outer_gap
-            if row_right <= row_left:
-                continue
 
             if gauge_spec is not None:
-                g = _decode_gauge_row(
-                    gauge_spec, param, row_left, row_right, top_y, row_h, cy, scale, sample_rgb
-                )
-                if g is not None:
-                    gauges_by_id[sync_id] = g
+                best_g: DetectedGlanceGauge | None = None
+                for right_start in right_candidates:
+                    row_right = right_start - 1 - outer_gap
+                    if row_right <= row_left:
+                        continue
+                    g = _decode_gauge_row(
+                        gauge_spec,
+                        param,
+                        row_left,
+                        row_right,
+                        top_y,
+                        row_h,
+                        cy,
+                        scale,
+                        sample_rgb,
+                    )
+                    if g is None:
+                        continue
+                    if g.verified:
+                        best_g = g
+                        break
+                    if best_g is None:
+                        best_g = g
+                if best_g is not None:
+                    gauges_by_id[sync_id] = best_g
             elif box_spec is not None:
-                px_items = _decode_box_row(
-                    box_spec, param, row_left, row_right, top_y, row_h, cy, sample_rgb
-                )
-                if px_items:
-                    pixels_by_id[sync_id] = px_items
+                for right_start in right_candidates:
+                    row_right = right_start - 1 - outer_gap
+                    if row_right <= row_left:
+                        continue
+                    px_items = _decode_box_row(
+                        box_spec, param, row_left, row_right, top_y, row_h, cy, sample_rgb
+                    )
+                    if px_items:
+                        pixels_by_id[sync_id] = px_items
+                        break
             elif slot_spec is not None:
-                px_items = _decode_slot_row(
-                    slot_spec, param, row_left, row_right, top_y, row_h, cy, scale, sample_rgb
-                )
-                if px_items:
-                    pixels_by_id[sync_id] = px_items
+                for right_start in right_candidates:
+                    row_right = right_start - 1 - outer_gap
+                    if row_right <= row_left:
+                        continue
+                    px_items = _decode_slot_row(
+                        slot_spec,
+                        param,
+                        row_left,
+                        row_right,
+                        top_y,
+                        row_h,
+                        cy,
+                        scale,
+                        sample_rgb,
+                    )
+                    if px_items:
+                        pixels_by_id[sync_id] = px_items
+                        break
 
     gauges = tuple(gauges_by_id[k] for k in sorted(gauges_by_id))
     pixels: list[DetectedGlancePixel] = []
