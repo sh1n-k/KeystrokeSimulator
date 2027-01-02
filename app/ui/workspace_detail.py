@@ -28,9 +28,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.domain.display_text import (
+    UnifiedConditionRow,
+    non_bool_condition_rows,
+    total_condition_count,
+)
 from app.domain.event_editing import event_issues
 from app.domain.key_codes import KeyCodes
 from app.domain.models import EventModel
+from app.domain.profile_events import event_display_order
 from app.domain.runtime_toggle import (
     MOUSE_BUTTON_3_TRIGGER,
     MOUSE_BUTTON_4_TRIGGER,
@@ -223,7 +229,13 @@ class EventDetailPanel(QScrollArea):
         flags.addStretch(1)
         box.addLayout(flags)
 
-        # --- conditions ---
+        # --- top warning banner (immediately visible without scrolling) ---
+        self.lbl_issues = QLabel(parent)
+        self.lbl_issues.setWordWrap(True)
+        self.lbl_issues.setStyleSheet(f"color: {style.status_colors('warn')[1]};")
+        box.addWidget(self.lbl_issues)
+
+        # --- conditions (unified AND overview + single ＋ Add condition ▾ menu) ---
         self.cond_box = QWidget(parent)
         cond_layout = QVBoxLayout(self.cond_box)
         cond_layout.setContentsMargins(0, 0, 0, 0)
@@ -233,18 +245,24 @@ class EventDetailPanel(QScrollArea):
         cond_layout.addWidget(self.lbl_cond_section)
         self.cond_table = self._build_condition_table(self.cond_box)
         cond_layout.addWidget(self.cond_table)
+        self.non_bool_cond_table = self._build_non_bool_condition_table(self.cond_box)
+        cond_layout.addWidget(self.non_bool_cond_table)
+        self._non_bool_rows: list[UnifiedConditionRow] = []
         self.lbl_no_cond = QLabel(txt("None", "없음"), self.cond_box)
         style.caption(self.lbl_no_cond)
         cond_layout.addWidget(self.lbl_no_cond)
         self.btn_add_cond = QToolButton(self.cond_box)
-        self.btn_add_cond.setText(txt("＋ Add condition", "＋ 조건 추가"))
+        self.btn_add_cond.setText(txt("＋ Add condition ▾", "＋ 조건 추가 ▾"))
         self.btn_add_cond.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_add_cond.setStyleSheet(
             "QToolButton::menu-indicator { image: none; width: 0; }"
         )
+        # 기존 테스트/호출 호환: self.cond_menu는 일반 상태 후보 메뉴를 유지한다.
         self.cond_menu = QMenu(self.btn_add_cond)
         self.cond_menu.aboutToShow.connect(self._fill_condition_menu)
-        self.btn_add_cond.setMenu(self.cond_menu)
+        self.add_cond_menu = QMenu(self.btn_add_cond)
+        self.add_cond_menu.aboutToShow.connect(self._fill_unified_condition_menu)
+        self.btn_add_cond.setMenu(self.add_cond_menu)
         cond_layout.addWidget(self.btn_add_cond, 0, Qt.AlignmentFlag.AlignLeft)
 
         # --- independent section controllers ---
@@ -278,9 +296,9 @@ class EventDetailPanel(QScrollArea):
         self.hexparty_section.hide()
         self.glance_strip_section.hide()
 
+        box.addWidget(self.glance_strip_section.cond_box)
         box.addWidget(self.gauge_section.gauge_cond_box)
         box.addWidget(self.hexparty_section.hexparty_fold_box)
-        box.addWidget(self.glance_strip_section.cond_box)
 
         # --- used by ---
         self.usage_box = QWidget(parent)
@@ -312,10 +330,78 @@ class EventDetailPanel(QScrollArea):
         box.addWidget(self.glance_strip_section.source_box)
         box.addWidget(self.screen_section.advanced_box)
 
-        self.lbl_issues = QLabel(parent)
-        self.lbl_issues.setWordWrap(True)
-        self.lbl_issues.setStyleSheet(f"color: {style.status_colors('warn')[1]};")
-        box.addWidget(self.lbl_issues)
+    def _build_non_bool_condition_table(self, parent: QWidget) -> QTableWidget:
+        table = QTableWidget(0, 3, parent)
+        table.horizontalHeader().setVisible(False)
+        configure_auto_height_table(table)
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        table.cellClicked.connect(self._on_non_bool_cond_clicked)
+        return table
+
+    def _fill_unified_condition_menu(self) -> None:
+        menu = self.add_cond_menu
+        menu.clear()
+        event = self.current
+        if event is None:
+            return
+        self._fill_condition_menu()
+        self.cond_menu.setTitle(txt("State condition", "일반 상태"))
+        menu.addMenu(self.cond_menu)
+        self.gauge_section.gauge_cond_menu.setTitle(txt("Gauge condition", "게이지"))
+        menu.addMenu(self.gauge_section.gauge_cond_menu)
+        menu.addSeparator()
+        gs_sources = self.model.glance_strip_sources()
+        act_gs = menu.addAction(
+            txt("Glance Strip condition…", "Glance 스트립 조건…")
+            if gs_sources
+            else txt(
+                "Glance Strip (add source in Addons ▾)",
+                "Glance 스트립 (애드온 ▾에서 소스 추가)",
+            )
+        )
+        act_gs.setEnabled(bool(gs_sources))
+        act_gs.triggered.connect(self._open_glance_strip_cond_editor)
+        hp_sources = self.model.hexparty_sources()
+        act_hp = menu.addAction(
+            txt("HexParty condition / target…", "HexParty 조건 / 동적 대상…")
+            if hp_sources
+            else txt(
+                "HexParty (add source in Addons ▾)",
+                "HexParty (애드온 ▾에서 소스 추가)",
+            )
+        )
+        act_hp.setEnabled(bool(hp_sources))
+        act_hp.triggered.connect(self._open_hexparty_cond_editor)
+
+    def _open_glance_strip_cond_editor(self) -> None:
+        self.glance_strip_section.open_editor()
+
+    def _open_hexparty_cond_editor(self) -> None:
+        self.glance_strip_section.close_editor()
+        self.hexparty_section.open_fold()
+
+    def _on_non_bool_cond_clicked(self, row: int, column: int) -> None:
+        if column == 2 or not (0 <= row < len(self._non_bool_rows)):
+            return
+        entry = self._non_bool_rows[row]
+        if entry.kind == "glance_strip":
+            self._open_glance_strip_cond_editor()
+        elif entry.kind == "hexparty":
+            self._open_hexparty_cond_editor()
+
+    def _remove_non_bool_condition(self, entry: UnifiedConditionRow) -> None:
+        event = self.current
+        if event is None:
+            return
+        if entry.kind == "gauge":
+            self.model.remove_gauge_condition(event, entry.ref_name)
+        elif entry.kind == "glance_strip" and entry.index is not None:
+            self.model.remove_glance_strip_condition(event, entry.index)
+        elif entry.kind == "hexparty" and entry.index is not None:
+            self.model.remove_hexparty_condition(event, entry.index)
 
     def _build_condition_table(self, parent: QWidget) -> QTableWidget:
         table = QTableWidget(0, 3, parent)
@@ -446,7 +532,7 @@ class EventDetailPanel(QScrollArea):
         self.chk_toggle.setText(txt("Hotkey on/off set", "단축키로 켜고 끄기"))
         self.lbl_cond_section.setText(txt("Conditions", "조건"))
         self.lbl_no_cond.setText(txt("None", "없음"))
-        self.btn_add_cond.setText(txt("＋ Add condition", "＋ 조건 추가"))
+        self.btn_add_cond.setText(txt("＋ Add condition ▾", "＋ 조건 추가 ▾"))
         self.lbl_usage_section.setText(txt("Used by", "사용처"))
         self.lbl_no_usage.setText(
             txt(
@@ -543,7 +629,51 @@ class EventDetailPanel(QScrollArea):
             )
         resize_auto_height_table(table, len(rows))
         table.setVisible(bool(rows))
-        self.lbl_no_cond.setVisible(event is not None and not rows)
+
+        nb_rows = (
+            non_bool_condition_rows(
+                event, event_display_order(self.model.profile.event_list)
+            )
+            if event is not None
+            and not event.is_gauge()
+            and not event.is_hexparty()
+            and not event.is_glance_strip()
+            else []
+        )
+        self._non_bool_rows = nb_rows
+        nb_table = self.non_bool_cond_table
+        nb_table.setRowCount(0)
+        nb_table.setRowCount(len(nb_rows))
+        for idx, entry in enumerate(nb_rows):
+            badge_item = QTableWidgetItem(entry.badge)
+            badge_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            nb_table.setItem(idx, 0, badge_item)
+            summary_item = QTableWidgetItem(entry.summary)
+            summary_item.setToolTip(entry.summary)
+            summary_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            nb_table.setItem(idx, 1, summary_item)
+            remove = QToolButton(nb_table)
+            remove.setText(tokens.ICON_REMOVE)
+            remove.setAutoRaise(True)
+            remove.setToolTip(txt("Delete", "삭제"))
+            remove.clicked.connect(
+                lambda _checked=False, ent=entry: self._remove_non_bool_condition(ent)
+            )
+            nb_table.setCellWidget(idx, 2, remove)
+        resize_auto_height_table(nb_table, len(nb_rows))
+        nb_table.setVisible(bool(nb_rows))
+
+        total = total_condition_count(event) if event is not None else 0
+        self.lbl_cond_section.setText(
+            txt(
+                "Conditions ({n} · all must match)",
+                "조건 ({n} · 모두 만족 시 실행)",
+                n=total,
+            )
+            if total > 0
+            else txt("Conditions", "조건")
+        )
+        self.lbl_no_cond.setVisible(event is not None and total == 0)
 
     def _refresh_usages(self) -> None:
         event = self.current

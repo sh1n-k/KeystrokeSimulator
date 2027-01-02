@@ -29,7 +29,70 @@ BULK_MATRIX_MAX_EVENTS = 5
 
 ConditionSortColumn = Literal["name", "state"]
 BulkConditionView = Literal["matrix", "summary"]
+ConditionKind = Literal["bool", "gauge", "glance_strip", "hexparty"]
 _DIGITS = re.compile(r"([0-9]+)")
+
+
+@dataclass(frozen=True)
+class UnifiedConditionRow:
+    """통합 조건 목록의 한 행. UI는 이 데이터만으로 종류 배지·요약·삭제를 그린다."""
+
+    kind: ConditionKind
+    badge: str
+    summary: str
+    ref_name: str
+    index: int | None = None
+
+
+def non_bool_condition_rows(
+    event: EventModel, order: Mapping[str, int] | None = None
+) -> list[UnifiedConditionRow]:
+    """게이지·Glance 스트립·HexParty 조건을 한 목록으로 합친다(AND 순서)."""
+    rows: list[UnifiedConditionRow] = []
+    gauge_rows = (
+        sorted_gauge_conditions(event.gauge_conditions, order=order)
+        if order is not None
+        else list(event.gauge_conditions.items())
+    )
+    for name, cond in gauge_rows:
+        rows.append(
+            UnifiedConditionRow(
+                kind="gauge",
+                badge=txt("Gauge", "게이지"),
+                summary=gauge_condition_text(name, cond),
+                ref_name=name,
+            )
+        )
+    for idx, gs_cond in enumerate(event.glance_strip_conditions):
+        rows.append(
+            UnifiedConditionRow(
+                kind="glance_strip",
+                badge="Glance",
+                summary=f"{gs_cond.source}: {glance_strip_condition_text(gs_cond)}",
+                ref_name=gs_cond.source,
+                index=idx,
+            )
+        )
+    for idx, hp_cond in enumerate(event.hexparty_conditions):
+        rows.append(
+            UnifiedConditionRow(
+                kind="hexparty",
+                badge="HexParty",
+                summary=f"{hp_cond.source}: {hexparty_condition_text(hp_cond)}",
+                ref_name=hp_cond.source,
+                index=idx,
+            )
+        )
+    return rows
+
+
+def total_condition_count(event: EventModel) -> int:
+    return (
+        len(event.conditions)
+        + len(event.gauge_conditions)
+        + len(event.glance_strip_conditions)
+        + len(event.hexparty_conditions)
+    )
 
 
 def natural_key(text: str) -> tuple[tuple[tuple[int, int, str], ...], str]:

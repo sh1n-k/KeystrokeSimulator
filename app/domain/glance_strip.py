@@ -1,9 +1,9 @@
-"""Glance KS 전용 데이터 스트립(`KsStrip`) 프로토콜 디코딩·자동 탐색·조건 판정 순수 로직.
+"""Glance KS 전용 데이터 스트립(`KsStrip` v2) 프로토콜 디코딩·자동 탐색·조건 판정 순수 로직.
 
-OS·Qt 의존이 없으며, Glance `Modules/KsStrip/KsStripUI.lua` v1 규격과 1:1 대응한다.
-- 격자: 20열 × 6행 (1x 기준 cell 3x3px, gap 1px, step 4px -> 79x23px)
-- 상단 마커(row 0, col 0..3): [red, cyan, yellow, blue], col 4 = green (v1)
-- 하단 마커(row 5, col 16..19): [yellow, magenta, cyan, red]
+OS·Qt 의존이 없으며, Glance `Modules/KsStrip/KsStripUI.lua` v2 규격과 1:1 대응한다.
+- 격자: 20열 × 11행 (1x 기준 cell 3x3px, gap 1px, step 4px -> 79x43px)
+- 상단 마커(row 0, col 0..3): [red, cyan, yellow, blue], col 4 = cyan (v2)
+- 하단 마커(row 10, col 16..19): [yellow, magenta, cyan, red]
 - 색 분류는 `app.domain.hexparty.classify_primary_rgb`를 그대로 재사용한다.
 """
 
@@ -23,22 +23,33 @@ from app.domain.hexparty import (
 from app.utils.i18n import txt
 
 GLANCE_STRIP_COLS = 20
-GLANCE_STRIP_ROWS = 6
+GLANCE_STRIP_ROWS = 11
 GLANCE_STRIP_CELL_W = 3
 GLANCE_STRIP_CELL_H = 3
 GLANCE_STRIP_GAP = 1
 GLANCE_STRIP_STEP = 4
-GLANCE_STRIP_W = GLANCE_STRIP_COLS * GLANCE_STRIP_CELL_W + (GLANCE_STRIP_COLS - 1) * GLANCE_STRIP_GAP
-GLANCE_STRIP_H = GLANCE_STRIP_ROWS * GLANCE_STRIP_CELL_H + (GLANCE_STRIP_ROWS - 1) * GLANCE_STRIP_GAP
+GLANCE_STRIP_W = (
+    GLANCE_STRIP_COLS * GLANCE_STRIP_CELL_W
+    + (GLANCE_STRIP_COLS - 1) * GLANCE_STRIP_GAP
+)
+GLANCE_STRIP_H = (
+    GLANCE_STRIP_ROWS * GLANCE_STRIP_CELL_H
+    + (GLANCE_STRIP_ROWS - 1) * GLANCE_STRIP_GAP
+)
 
 GLANCE_STRIP_TOP_MARKER: tuple[PrimaryName, ...] = ("red", "cyan", "yellow", "blue")
 GLANCE_STRIP_BOT_MARKER: tuple[PrimaryName, ...] = ("yellow", "magenta", "cyan", "red")
-GLANCE_STRIP_VERSION_COLOR: PrimaryName = "green"
+GLANCE_STRIP_VERSION_COLOR: PrimaryName = "cyan"  # v2
 
 # 상태 필드별 색상→값 매핑. magenta/unrecognized는 항상 "unknown".
 _COMBAT_MAP: dict[PrimaryName, str] = {"red": "combat", "green": "idle"}
 _MOVING_MAP: dict[PrimaryName, str] = {"yellow": "moving", "green": "still"}
-_CAST_MAP: dict[PrimaryName, str] = {"black": "idle", "cyan": "casting", "green": "ending"}
+_CAST_MAP: dict[PrimaryName, str] = {
+    "black": "idle",
+    "cyan": "casting",
+    "blue": "channeling",
+    "green": "ending",
+}
 _AUTO_MAP: dict[PrimaryName, str] = {"green": "on", "red": "off", "black": "na"}
 _FORM_MAP: dict[PrimaryName, str] = {
     "black": "na",
@@ -87,6 +98,24 @@ _PET_TAUNT_MAP: dict[PrimaryName, str] = {
     "red": "turnOff",
     "yellow": "turnOn",
 }
+_STEALTH_MAP: dict[PrimaryName, str] = {"green": "yes", "black": "no"}
+_MOUNT_MAP: dict[PrimaryName, str] = {"yellow": "yes", "black": "no"}
+_CONTROL_MAP: dict[PrimaryName, str] = {"green": "ok", "red": "cc"}
+_MELEE_MAP: dict[PrimaryName, str] = {"green": "on", "red": "off", "black": "na"}
+_PET_STATE_MAP: dict[PrimaryName, str] = {
+    "green": "alive",
+    "red": "dead",
+    "black": "absent",
+}
+_TARGET_CLASS_MAP: dict[PrimaryName, str] = {
+    "black": "none",
+    "white": "normal",
+    "yellow": "elite",
+    "red": "worldboss",
+    "cyan": "rare",
+    "gray": "trivial",
+}
+_RESTING_MAP: dict[PrimaryName, str] = {"green": "yes", "black": "no"}
 _CUE_MAP: dict[PrimaryName, str] = {
     "black": "empty",
     "red": "missing",
@@ -106,12 +135,19 @@ _RANGE_MAP: dict[PrimaryName, str] = {
     "yellow": "close",
 }
 _TOTEM_MAP: dict[PrimaryName, str] = {"black": "off", "green": "on"}
+_BUFF_MAP: dict[PrimaryName, str] = {
+    "black": "empty",
+    "red": "missing",
+    "yellow": "soon",
+    "green": "ok",
+    "cyan": "eating",
+}
 
 # 조건 UI 드롭다운 및 검증용 필드 정의
 GLANCE_STRIP_STATE_FIELDS: dict[str, tuple[str, ...]] = {
     "combat": ("combat", "idle"),
     "moving": ("moving", "still"),
-    "cast": ("idle", "casting", "ending"),
+    "cast": ("idle", "casting", "channeling", "ending"),
     "auto_repeat": ("on", "off", "na"),
     "druid_form": ("caster", "bear", "cat", "travel", "aquatic", "moonkin", "other", "na"),
     "target_cast": ("kick", "no"),
@@ -122,16 +158,28 @@ GLANCE_STRIP_STATE_FIELDS: dict[str, tuple[str, ...]] = {
     "target_hostile": ("yes", "no"),
     "fishing": ("none", "ready", "cast"),
     "pet_taunt": ("ok", "turnOff", "turnOn"),
+    "stealthed": ("yes", "no"),
+    "mounted": ("yes", "no"),
+    "has_full_control": ("ok", "cc"),
+    "melee_auto": ("on", "off", "na"),
+    "pet_state": ("alive", "dead", "absent"),
+    "target_class": ("none", "normal", "elite", "rare", "worldboss", "trivial"),
+    "resting": ("yes", "no"),
     **{f"target_cues:{i}": ("missing", "ok", "warn", "empty") for i in range(1, 9)},
     **{f"self_auras:{i}": ("missing", "ok", "warn", "empty") for i in range(1, 5)},
     **{f"cooldowns:{i}": ("ready", "soon", "blocked", "empty") for i in range(1, 7)},
     **{f"range:{i}": ("in", "out", "close", "empty") for i in range(1, 4)},
     **{f"hawk:{i}": ("on", "off") for i in range(1, 3)},
     **{f"totem:{i}": ("on", "off") for i in range(1, 5)},
+    **{f"buffs:{i}": ("missing", "soon", "ok", "eating", "empty") for i in range(1, 7)},
 }
 
 GLANCE_STRIP_NUMERIC_FIELDS: dict[str, tuple[int, int]] = {
+    "player_hp": (0, 100),
+    "player_power": (0, 100),
     "target_hp": (0, 100),
+    "pet_hp": (0, 100),
+    "pet_power": (0, 100),
     "combo": (0, 7),
 }
 
@@ -149,7 +197,8 @@ class GlanceStripCondition:
 
     - 상태 필드(`combat`, `moving`, `target_cues:1` 등): `value`와 `op`("eq"/"ne")로 비교.
       실제 값이 `unknown`이면 `ne`를 포함해 항상 거짓이다.
-    - 숫자 필드(`target_hp`, `combo`): `min_val`/`max_val` 범위로 비교(읽기 불가면 거짓).
+    - 숫자 필드(`player_hp`, `player_power`, `target_hp`, `pet_hp`, `pet_power`, `combo`):
+      `min_val`/`max_val` 범위로 비교(읽기 불가면 거짓).
     """
 
     source: str
@@ -164,7 +213,11 @@ class GlanceStripCondition:
 class GlanceStripSnapshot:
     valid: bool
     states: dict[str, str] = field(default_factory=lambda: {})
+    player_hp: int | None = None
+    player_power: int | None = None
     target_hp: int | None = None
+    pet_hp: int | None = None
+    pet_power: int | None = None
     combo: int | None = None
 
 
@@ -199,6 +252,28 @@ def _decode_mapped(
     return table.get(col_name, "unknown")
 
 
+def _decode_bar_row(
+    cell_fn: Callable[[int, int], PrimaryName | None],
+    row: int,
+    count: int,
+    fill: PrimaryName,
+    step_value: int,
+) -> int | None:
+    colors = [cell_fn(i, row) for i in range(count)]
+    if any(c not in (fill, "black") for c in colors):
+        return None
+    seen_empty = False
+    lit = 0
+    for c in colors:
+        if c == fill:
+            if seen_empty:
+                return None
+            lit += 1
+        else:
+            seen_empty = True
+    return lit * step_value
+
+
 def decode_glance_strip_grid(
     sample_rgb: Callable[[int, int], RGB | None],
     top_left: Position,
@@ -206,7 +281,7 @@ def decode_glance_strip_grid(
     *,
     tolerance: int = HEXPARTY_DEFAULT_TOLERANCE,
 ) -> GlanceStripSnapshot:
-    """상·하단 마커와 버전 셀을 검증한 뒤 20×6 Glance KS 스트립을 디코딩한다."""
+    """상·하단 마커와 버전 셀(v2=cyan)을 검증한 뒤 20×11 Glance KS 스트립을 디코딩한다."""
     if bottom_right[0] <= top_left[0] or bottom_right[1] <= top_left[1]:
         return GlanceStripSnapshot(valid=False)
 
@@ -219,7 +294,7 @@ def decode_glance_strip_grid(
         return GlanceStripSnapshot(valid=False)
     if cell(4, 0) != GLANCE_STRIP_VERSION_COLOR:
         return GlanceStripSnapshot(valid=False)
-    bot = tuple(cell(16 + i, 5) for i in range(4))
+    bot = tuple(cell(16 + i, GLANCE_STRIP_ROWS - 1) for i in range(4))
     if bot != GLANCE_STRIP_BOT_MARKER:
         return GlanceStripSnapshot(valid=False)
 
@@ -237,6 +312,13 @@ def decode_glance_strip_grid(
         "target_hostile": _decode_mapped(cell(10, 1), _HOSTILE_MAP),
         "fishing": _decode_mapped(cell(11, 1), _FISHING_MAP),
         "pet_taunt": _decode_mapped(cell(12, 1), _PET_TAUNT_MAP),
+        "stealthed": _decode_mapped(cell(13, 1), _STEALTH_MAP),
+        "mounted": _decode_mapped(cell(14, 1), _MOUNT_MAP),
+        "has_full_control": _decode_mapped(cell(15, 1), _CONTROL_MAP),
+        "melee_auto": _decode_mapped(cell(16, 1), _MELEE_MAP),
+        "pet_state": _decode_mapped(cell(17, 1), _PET_STATE_MAP),
+        "target_class": _decode_mapped(cell(18, 1), _TARGET_CLASS_MAP),
+        "resting": _decode_mapped(cell(19, 1), _RESTING_MAP),
     }
     for i in range(1, 9):
         states[f"target_cues:{i}"] = _decode_mapped(cell(i - 1, 2), _CUE_MAP)
@@ -250,8 +332,9 @@ def decode_glance_strip_grid(
         states[f"hawk:{i}"] = _decode_mapped(cell(9 + i, 3), _TOTEM_MAP)
     for i in range(1, 5):
         states[f"totem:{i}"] = _decode_mapped(cell(11 + i, 3), _TOTEM_MAP)
+    for i in range(1, 7):
+        states[f"buffs:{i}"] = _decode_mapped(cell(i - 1, 4), _BUFF_MAP)
 
-    # Row 3, cols 3..9: combo points (0..7)
     combo_colors = [cell(3 + i, 3) for i in range(7)]
     combo: int | None
     if any(c not in ("yellow", "black") for c in combo_colors):
@@ -270,31 +353,47 @@ def decode_glance_strip_grid(
                 seen_empty = True
         combo = cnt if valid_combo else None
 
-    # Row 4, cols 0..19: target health (0..100, 5% step)
-    hp_colors = [cell(i, 4) for i in range(20)]
-    target_hp: int | None
-    if any(c not in ("green", "black") for c in hp_colors):
-        target_hp = None
-    else:
-        seen_empty = False
-        cnt = 0
-        valid_hp = True
-        for c in hp_colors:
-            if c == "green":
-                if seen_empty:
-                    valid_hp = False
-                    break
-                cnt += 1
-            else:
-                seen_empty = True
-        target_hp = cnt * 5 if valid_hp else None
-
     return GlanceStripSnapshot(
         valid=True,
         states=states,
-        target_hp=target_hp,
+        player_hp=_decode_bar_row(cell, 5, 20, "green", 5),
+        player_power=_decode_bar_row(cell, 6, 20, "cyan", 5),
+        target_hp=_decode_bar_row(cell, 7, 20, "green", 5),
+        pet_hp=_decode_bar_row(cell, 8, 20, "green", 5),
+        pet_power=_decode_bar_row(cell, 9, 20, "cyan", 5),
         combo=combo,
     )
+
+
+def _scan_next_color_run(
+    width: int,
+    y: int,
+    start_x: int,
+    max_gap: int,
+    target: PrimaryName,
+    sample_rgb: Callable[[int, int], RGB | None],
+    *,
+    tolerance: int,
+) -> tuple[int, int] | None:
+    """`start_x`부터 최대 `max_gap`px의 검은 간격/경계 블렌딩을 건너뛰어 `target` 런 `(s, e)`를 찾는다."""
+    limit = min(width - 1, start_x + max_gap)
+    x = start_x
+    while x <= limit:
+        col = classify_primary_rgb(sample_rgb(x, y), tolerance=tolerance)
+        if col == target:
+            rs = x
+            re = x
+            while (
+                re + 1 < width
+                and classify_primary_rgb(sample_rgb(re + 1, y), tolerance=tolerance)
+                == target
+            ):
+                re += 1
+            return (rs, re)
+        if col is not None and col != "black":
+            return None
+        x += 1
+    return None
 
 
 def find_glance_strip_in_image(
@@ -304,11 +403,14 @@ def find_glance_strip_in_image(
     *,
     tolerance: int = HEXPARTY_DEFAULT_TOLERANCE,
 ) -> tuple[Position, Position] | None:
-    """화면 전체에서 Glance KS 스트립 상·하단 마커를 탐색한다."""
-    if width < 40 or height < 16:
+    """화면 전체에서 Glance KS 스트립 v2 상·하단 마커를 탐색한다."""
+    if width < 40 or height < 24:
         return None
 
-    for y in range(1, height - 10, 2):
+    top_rest: tuple[PrimaryName, ...] = ("cyan", "yellow", "blue", GLANCE_STRIP_VERSION_COLOR)
+    top_span_logical = 4 * GLANCE_STRIP_STEP + GLANCE_STRIP_CELL_W  # 19.0
+
+    for y in range(1, height - 16, 2):
         x = 0
         while x < width - 16:
             if classify_primary_rgb(sample_rgb(x, y), tolerance=tolerance) != "red":
@@ -322,23 +424,36 @@ def find_glance_strip_in_image(
                 re += 1
             cell_w = re - rs + 1
             x = re + 1
-            if not (2 <= cell_w <= 20):
+            if not (1 <= cell_w <= 24):
                 continue
 
-            # row 0 gap = 1/3 cell_w -> step ~= cell_w * 4/3
-            # Confirm cyan, yellow, blue, green (version v1) along row 0.
-            est_step = cell_w * (GLANCE_STRIP_STEP / GLANCE_STRIP_CELL_W)
+            max_gap = max(3, int(round(cell_w * 0.9)) + 1)
+            prev_end = re
             ok_top = True
-            expected_cols: tuple[PrimaryName, ...] = ("cyan", "yellow", "blue", "green")
-            for idx, exp in enumerate(expected_cols, start=1):
-                sx = rs + int(round(idx * est_step + cell_w / 2.0))
-                if sx >= width or classify_primary_rgb(sample_rgb(sx, y), tolerance=tolerance) != exp:
+            for exp in top_rest:
+                run = _scan_next_color_run(
+                    width,
+                    y,
+                    prev_end + 1,
+                    max_gap,
+                    exp,
+                    sample_rgb,
+                    tolerance=tolerance,
+                )
+                if run is None:
                     ok_top = False
                     break
+                if not (1 <= run[1] - run[0] + 1 <= max(24, cell_w * 2 + 2)):
+                    ok_top = False
+                    break
+                prev_end = run[1]
             if not ok_top:
                 continue
 
-            # Measure vertical cell height from row 0 red block.
+            scale_x = (prev_end - rs + 1) / top_span_logical
+            if not (0.45 <= scale_x <= 6.0):
+                continue
+
             mid_x = rs + cell_w // 2
             top_y = y
             while top_y > 0 and classify_primary_rgb(sample_rgb(mid_x, top_y - 1), tolerance=tolerance) == "red":
@@ -347,20 +462,19 @@ def find_glance_strip_in_image(
             while bot_cell_y + 1 < height and classify_primary_rgb(sample_rgb(mid_x, bot_cell_y + 1), tolerance=tolerance) == "red":
                 bot_cell_y += 1
             cell_h = bot_cell_y - top_y + 1
-            if not (2 <= cell_h <= 20):
+            if not (1 <= cell_h <= 24):
                 continue
 
-            scale_x = cell_w / GLANCE_STRIP_CELL_W
             scale_y = cell_h / GLANCE_STRIP_CELL_H
             est_br_x = rs + int(round(GLANCE_STRIP_W * scale_x)) - 1
             est_br_y = top_y + int(round(GLANCE_STRIP_H * scale_y)) - 1
-            y_lo = max(top_y + cell_h * 3, est_br_y - max(10, cell_h * 3))
-            y_hi = min(height - 1, est_br_y + max(10, cell_h * 3))
-            x_lo = max(rs + cell_w * 8, est_br_x - max(14, cell_w * 4))
-            x_hi = min(width - 1, est_br_x + max(14, cell_w * 4))
+            est_gap_y = max(12, int(round(GLANCE_STRIP_H * 0.45 * scale_y)) + 6)
+            est_gap_x = max(14, int(round(GLANCE_STRIP_CELL_W * 4 * scale_x)) + 4)
+            y_lo = max(top_y + cell_h * 5, est_br_y - est_gap_y)
+            y_hi = min(height - 1, est_br_y + est_gap_y)
+            x_lo = max(rs + cell_w * 8, est_br_x - est_gap_x)
+            x_hi = min(width - 1, est_br_x + est_gap_x)
 
-            # Scan bottom-right red cell (col 19, row 5) from bottom-right corner inward
-            # so the first matching pixel is the exact outer bottom-right corner.
             for by in range(y_hi, y_lo - 1, -1):
                 for bx in range(x_hi, x_lo - 1, -1):
                     if classify_primary_rgb(sample_rgb(bx, by), tolerance=tolerance) != "red":
@@ -392,6 +506,24 @@ def glance_strip_condition_valid(cond: GlanceStripCondition) -> bool:
     return False
 
 
+def _numeric_snapshot_value(
+    snapshot: GlanceStripSnapshot, field_key: str
+) -> int | None:
+    if field_key == "player_hp":
+        return snapshot.player_hp
+    if field_key == "player_power":
+        return snapshot.player_power
+    if field_key == "target_hp":
+        return snapshot.target_hp
+    if field_key == "pet_hp":
+        return snapshot.pet_hp
+    if field_key == "pet_power":
+        return snapshot.pet_power
+    if field_key == "combo":
+        return snapshot.combo
+    return None
+
+
 def glance_strip_condition_matches(
     cond: GlanceStripCondition,
     snapshot: GlanceStripSnapshot | None,
@@ -404,7 +536,7 @@ def glance_strip_condition_matches(
             return False
         return (actual == cond.value) if cond.op == "eq" else (actual != cond.value)
     if cond.field in GLANCE_STRIP_NUMERIC_FIELDS:
-        val = snapshot.target_hp if cond.field == "target_hp" else snapshot.combo
+        val = _numeric_snapshot_value(snapshot, cond.field)
         if val is None:
             return False
         if cond.min_val is not None and val < cond.min_val:
@@ -433,8 +565,81 @@ _FIELD_LABELS: dict[str, tuple[str, str]] = {
     "target_hostile": ("Hostile", "적대 대상"),
     "fishing": ("Fishing", "낚시"),
     "pet_taunt": ("Pet Taunt", "펫 도발"),
+    "stealthed": ("Stealth", "은신"),
+    "mounted": ("Mounted", "탈것"),
+    "has_full_control": ("Control", "제어 상태"),
+    "melee_auto": ("Melee Auto", "근접 자동"),
+    "pet_state": ("Pet State", "펫 상태"),
+    "target_class": ("Target Class", "대상 등급"),
+    "resting": ("Resting", "휴식 지역"),
+    "player_hp": ("Player HP", "내 체력"),
+    "player_power": ("Player Power", "내 자원"),
     "target_hp": ("Target HP", "적 체력"),
+    "pet_hp": ("Pet HP", "펫 체력"),
+    "pet_power": ("Pet Power", "펫 자원"),
     "combo": ("Combo", "연계 점수"),
+}
+
+_VALUE_LABELS: dict[str, tuple[str, str]] = {
+    "combat": ("In combat", "전투 중"),
+    "idle": ("Idle", "평시/대기"),
+    "moving": ("Moving", "이동 중"),
+    "still": ("Standing", "정지 중"),
+    "casting": ("Casting", "시전 중"),
+    "channeling": ("Channeling", "채널링 중"),
+    "ending": ("Cast ending", "시전 막바지"),
+    "on": ("On", "켜짐"),
+    "off": ("Off", "꺼짐"),
+    "na": ("N/A", "해당 없음"),
+    "caster": ("Caster", "인간"),
+    "bear": ("Bear", "곰"),
+    "cat": ("Cat", "표범"),
+    "travel": ("Travel", "치타"),
+    "aquatic": ("Aquatic", "바다표범"),
+    "moonkin": ("Moonkin", "달빛야수"),
+    "other": ("Other", "기타"),
+    "kick": ("Interruptible", "차단 가능"),
+    "no": ("No", "아님"),
+    "yes": ("Yes", "예"),
+    "none": ("None", "없음"),
+    "stance": ("Stance", "태세/변신"),
+    "shield": ("Shield", "방패 없음"),
+    "power": ("Resource", "자원 부족"),
+    "unusable": ("Unusable", "사용 불가"),
+    "range": ("Out of range", "사거리 밖"),
+    "safe": ("Safe", "안전"),
+    "warn": ("Warning", "경고"),
+    "insecure": ("Insecure", "불안정"),
+    "tanking": ("Tanking", "탱킹"),
+    "trivial": ("Trivial", "낮음"),
+    "easy": ("Easy", "쉬움"),
+    "fair": ("Fair", "보통"),
+    "difficult": ("Difficult", "어려움"),
+    "impossible": ("Impossible", "위험"),
+    "one": ("1 enemy", "1마리"),
+    "two": ("2 enemies", "2마리"),
+    "three": ("3+ enemies", "3마리+"),
+    "ready": ("Ready", "사용 가능"),
+    "cast": ("Casting", "던짐/시전"),
+    "ok": ("OK", "유지/정상"),
+    "cc": ("CC'd", "제어 불가"),
+    "alive": ("Alive", "생존"),
+    "dead": ("Dead", "사망"),
+    "absent": ("Absent", "없음"),
+    "normal": ("Normal", "일반"),
+    "elite": ("Elite", "정예"),
+    "rare": ("Rare", "희귀"),
+    "worldboss": ("Boss", "보스"),
+    "eating": ("Eating", "음식 중"),
+    "turnOff": ("Turn off", "끄기 필요"),
+    "turnOn": ("Turn on", "켜기 필요"),
+    "missing": ("Missing", "없음"),
+    "empty": ("Empty", "비어 있음"),
+    "soon": ("Soon", "곧 가능"),
+    "blocked": ("Blocked", "사용 불가"),
+    "in": ("In range", "사거리 안"),
+    "out": ("Out of range", "사거리 밖"),
+    "close": ("Too close", "최소 사거리"),
 }
 
 
@@ -451,6 +656,7 @@ def glance_strip_field_label(field_key: str) -> str:
             "range": ("Range", "사거리"),
             "hawk": ("Hawk", "매"),
             "totem": ("Totem", "토템"),
+            "buffs": ("Buff", "버프"),
         }
         if prefix in prefixes:
             en, ko = prefixes[prefix]
@@ -458,10 +664,20 @@ def glance_strip_field_label(field_key: str) -> str:
     return field_key
 
 
+def glance_strip_value_label(field_key: str, value: str) -> str:
+    """조건 값 코드를 사람 친화적인 한/영 라벨로 바꾼다."""
+    if field_key.startswith(("target_cues:", "self_auras:")) and value == "warn":
+        return txt("Ending", "곧 만료")
+    if field_key.startswith("buffs:") and value == "warn":
+        return txt("Ending", "곧 만료")
+    pair = _VALUE_LABELS.get(value)
+    return txt(pair[0], pair[1]) if pair is not None else value
+
+
 def glance_strip_condition_text(cond: GlanceStripCondition) -> str:
     label = glance_strip_field_label(cond.field)
     if cond.field in GLANCE_STRIP_NUMERIC_FIELDS:
-        unit = "%" if cond.field == "target_hp" else ""
+        unit = "" if cond.field == "combo" else "%"
         lo, hi = cond.min_val, cond.max_val
         if lo is not None and hi is not None:
             return f"{label} {lo}{unit}" if lo == hi else f"{label} {lo}~{hi}{unit}"
@@ -471,4 +687,4 @@ def glance_strip_condition_text(cond: GlanceStripCondition) -> str:
             return f"{label} ≤{hi}{unit}"
         return label
     op_sym = "=" if cond.op == "eq" else "≠"
-    return f"{label}{op_sym}{cond.value}"
+    return f"{label} {op_sym} {glance_strip_value_label(cond.field, cond.value)}"

@@ -137,6 +137,7 @@ class GaugeSectionWidget(QWidget):
         self.gauge_cond_menu = QMenu(self.btn_add_gauge_cond)
         self.gauge_cond_menu.aboutToShow.connect(self._fill_gauge_condition_menu)
         self.btn_add_gauge_cond.setMenu(self.gauge_cond_menu)
+        self.btn_add_gauge_cond.hide()
         layout.addWidget(self.btn_add_gauge_cond, 0, Qt.AlignmentFlag.AlignLeft)
 
     def _build_gauge(self, parent: QWidget) -> None:
@@ -343,16 +344,20 @@ class GaugeSectionWidget(QWidget):
         table = self.gauge_cond_table
         rows = (
             self.model.gauge_condition_rows(event)
-            if event is not None and not event.is_gauge() and not event.is_hexparty()
+            if event is not None
+            and not event.is_gauge()
+            and not event.is_hexparty()
+            and not event.is_glance_strip()
             else []
         )
-        has_gauges = (
+        has_rows = (
             event is not None
             and not event.is_gauge()
             and not event.is_hexparty()
-            and bool(rows or self.model.gauge_condition_candidates(event))
+            and not event.is_glance_strip()
+            and bool(rows)
         )
-        self.gauge_cond_box.setVisible(has_gauges)
+        self.gauge_cond_box.setVisible(has_rows)
         row_names = [name for name, _, _ in rows]
         same_layout = (
             self._gauge_cond_event is event

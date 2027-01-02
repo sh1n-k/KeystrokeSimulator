@@ -390,6 +390,11 @@ class HexPartySectionWidget(QWidget):
         self.btn_hp_fold.setText(f"{arrow} HexParty{suffix}")
         self.hp_fold_body.setVisible(opened)
 
+    def open_fold(self) -> None:
+        self.btn_hp_fold.setChecked(True)
+        if self.current is not None:
+            self._update_hp_fold_label(self.current)
+
     def _on_hp_fold_toggled(self, _checked: bool) -> None:
         if self.current is not None:
             self._update_hp_fold_label(self.current)

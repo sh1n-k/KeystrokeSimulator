@@ -288,12 +288,21 @@ class ScreenSectionWidget(QWidget):
         image = event.held_screenshot
         if image is None:
             self._thumb_cache_key = None
+            has_any_cond = bool(
+                event.conditions
+                or event.gauge_conditions
+                or event.glance_strip_conditions
+                or event.hexparty_conditions
+                or event.hexparty_action is not None
+            )
+            self.lbl_thumb.setVisible(not has_any_cond)
             size = THUMB_MAX * 3 // 4
             self.lbl_thumb.setPixmap(QPixmap())
             self.lbl_thumb.setFixedSize(size, size // 2)
             self.lbl_thumb.setText(txt("No screen yet", "화면 없음"))
             style.caption(self.lbl_thumb)
         else:
+            self.lbl_thumb.setVisible(True)
             region = event.region_size if event.match_mode == "region" else None
             cache_key = (id(image), event.clicked_position, event.match_mode, region)
             if self._thumb_cache_key != cache_key:

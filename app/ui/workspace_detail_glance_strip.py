@@ -24,6 +24,7 @@ from app.domain.glance_strip import (
     GlanceStripCondition,
     glance_strip_condition_text,
     glance_strip_field_label,
+    glance_strip_value_label,
 )
 from app.domain.models import EventModel
 from app.engine.glance_strip_probe import GlanceStripProbeResult
@@ -54,6 +55,7 @@ class GlanceStripSectionWidget(QWidget):
         self.current: EventModel | None = None
         self._busy = False
         self._hidden_for_scan = False
+        self._editor_open = False
         self._probe_done.connect(self._on_probe_done)
 
         # --- source box (shown only when event.is_glance_strip()) ---
@@ -97,12 +99,20 @@ class GlanceStripSectionWidget(QWidget):
         self.cond_list_layout.setContentsMargins(0, 0, 0, 0)
         self.cond_list_layout.setSpacing(3)
         cl.addLayout(self.cond_list_layout)
+        self.lbl_no_cond = QLabel(txt("None", "없음"), self.cond_box)
+        style.caption(self.lbl_no_cond)
+        cl.addWidget(self.lbl_no_cond)
 
-        add_row = QHBoxLayout()
+        add_row1 = QHBoxLayout()
         self.combo_source = QComboBox(self.cond_box)
         self.combo_field = QComboBox(self.cond_box)
         for fkey in GLANCE_STRIP_ALL_FIELDS:
             self.combo_field.addItem(glance_strip_field_label(fkey), fkey)
+        add_row1.addWidget(self.combo_source, 1)
+        add_row1.addWidget(self.combo_field, 1)
+        cl.addLayout(add_row1)
+
+        add_row2 = QHBoxLayout()
         self.combo_op = QComboBox(self.cond_box)
         self.combo_op.addItem("=", "eq")
         self.combo_op.addItem("≠", "ne")
@@ -115,19 +125,18 @@ class GlanceStripSectionWidget(QWidget):
         self.spin_max.setRange(-1, 100)
         self.spin_max.setSpecialValueText("—")
         self.spin_max.setValue(-1)
-        self.btn_add = QPushButton(txt("＋", "＋"), self.cond_box)
+        self.btn_add = QPushButton(txt("＋ Add", "＋ 추가"), self.cond_box)
         self.btn_add.setAutoDefault(False)
-        for w in (
-            self.combo_source,
-            self.combo_field,
-            self.combo_op,
-            self.combo_val,
-            self.spin_min,
-            self.spin_max,
-            self.btn_add,
-        ):
-            add_row.addWidget(w)
-        cl.addLayout(add_row)
+        self.btn_close = QPushButton(txt("Close", "닫기"), self.cond_box)
+        self.btn_close.setAutoDefault(False)
+        self.btn_close.clicked.connect(self.close_editor)
+        add_row2.addWidget(self.combo_op)
+        add_row2.addWidget(self.combo_val, 1)
+        add_row2.addWidget(self.spin_min)
+        add_row2.addWidget(self.spin_max)
+        add_row2.addWidget(self.btn_add)
+        add_row2.addWidget(self.btn_close)
+        cl.addLayout(add_row2)
         self.combo_field.currentIndexChanged.connect(self._sync_field_inputs)
         self.btn_add.clicked.connect(self._on_add_condition)
         self._sync_field_inputs()
@@ -150,9 +159,20 @@ class GlanceStripSectionWidget(QWidget):
         else:
             self.combo_val.clear()
             for val in GLANCE_STRIP_STATE_FIELDS.get(fkey, ()):
-                self.combo_val.addItem(val, val)
+                self.combo_val.addItem(glance_strip_value_label(fkey, val), val)
+
+    def open_editor(self) -> None:
+        self._editor_open = True
+        if self.current is not None:
+            self.refresh(self.current)
+
+    def close_editor(self) -> None:
+        self._editor_open = False
+        self.cond_box.setVisible(False)
 
     def refresh(self, event: EventModel | None) -> None:
+        if event is not self.current:
+            self._editor_open = False
         self.current = event
         if event is None:
             self.source_box.setVisible(False)
@@ -166,9 +186,7 @@ class GlanceStripSectionWidget(QWidget):
             self.cond_box.setVisible(False)
             return
         sources = self.model.glance_strip_sources()
-        show_cond = (not is_special) and (
-            bool(sources) or bool(event.glance_strip_conditions)
-        )
+        show_cond = (not is_special) and self._editor_open and bool(sources)
         self.cond_box.setVisible(show_cond)
         if show_cond:
             self._refresh_conditions(event, sources)
@@ -211,6 +229,7 @@ class GlanceStripSectionWidget(QWidget):
             w = item.widget() if item is not None else None
             if w is not None:
                 w.deleteLater()
+        self.lbl_no_cond.setVisible(not event.glance_strip_conditions)
         for idx, cond in enumerate(event.glance_strip_conditions):
             row_w = QWidget(self.cond_box)
             rl = QHBoxLayout(row_w)
@@ -257,7 +276,8 @@ class GlanceStripSectionWidget(QWidget):
                 op=op,
                 value=val,
             )
-        self.model.add_glance_strip_condition(event, cond)
+        if self.model.add_glance_strip_condition(event, cond):
+            self.close_editor()
 
     def _on_locate(self) -> None:
         event = self.current
@@ -327,7 +347,9 @@ class GlanceStripSectionWidget(QWidget):
                 f"combat={st.get('combat', '?')} "
                 f"moving={st.get('moving', '?')} "
                 f"cast={st.get('cast', '?')} "
-                f"hp={res.snapshot.target_hp if res.snapshot.target_hp is not None else '?'}"
+                f"hp={res.snapshot.player_hp if res.snapshot.player_hp is not None else '?'} "
+                f"mp={res.snapshot.player_power if res.snapshot.player_power is not None else '?'} "
+                f"tgt={res.snapshot.target_hp if res.snapshot.target_hp is not None else '?'}"
             )
             self.lbl_probe.setText(txt("OK: {s}", "정상: {s}", s=summary))
         elif res.error == "not_found":

@@ -596,13 +596,15 @@ class TestEditing(WorkspaceWindowCase):
         loose = self.event("loose")
         self.ws.tree.select([loose])
         self.assertTrue(gauge.gauge_box.isHidden())
-        self.assertFalse(gauge.gauge_cond_box.isHidden())
+        # 통합 ＋ 조건 추가 ▾ 메뉴 도입으로 게이지 조건이 0개면 편집 박스는 숨긴다.
+        self.assertTrue(gauge.gauge_cond_box.isHidden())
         self.assertTrue(gauge.gauge_cond_table.isHidden())
         gauge._fill_gauge_condition_menu()
         (action,) = gauge.gauge_cond_menu.actions()
         self.assertEqual(action.text(), "HP")
         action.trigger()
         self.assertEqual(loose.gauge_conditions, {"HP": GaugeCondition(max_cells=1)})
+        self.assertFalse(gauge.gauge_cond_box.isHidden())
 
         table = gauge.gauge_cond_table
         self.assertFalse(table.isHidden())
@@ -1424,6 +1426,58 @@ class TestRunSetsAndOptions(WorkspaceWindowCase):
         self.ws.tree.set_events(self.ws.model.profile.event_list, toggle_enabled=False)
         self.ws.tree.select([hp2])
         self.assertEqual(hp_sec.lbl_hp_probe.text(), "")
+
+    def test_unified_conditions_menu_and_top_warning(self) -> None:
+        from app.domain.glance_strip import GlanceStripCondition
+
+        gs = self.ws.model.add_glance_strip()
+        act = EventModel(event_name="Act", execute_action=True, key_to_enter="3")
+        self.ws.model.profile.event_list.append(act)
+        self.ws.tree.set_events(self.ws.model.profile.event_list, toggle_enabled=False)
+        self.ws.tree.select([act])
+        detail = self.ws.detail
+
+        # 경고 배너가 조건 구역보다 위에 위치하고, 빈 상태에서는 None만 표시된다.
+        box_layout = detail.editor.layout()
+        assert box_layout is not None
+        self.assertLess(box_layout.indexOf(detail.lbl_issues), box_layout.indexOf(detail.cond_box))
+        self.assertFalse(detail.lbl_issues.isHidden())
+        self.assertFalse(detail.lbl_no_cond.isHidden())
+        self.assertTrue(detail.non_bool_cond_table.isHidden())
+        self.assertTrue(detail.glance_strip_section.cond_box.isHidden())
+
+        # 통합 ＋ 조건 추가 ▾ 메뉴에 4종 모두 포함된다.
+        detail._fill_unified_condition_menu()
+        labels = [a.text() for a in detail.add_cond_menu.actions() if not a.isSeparator()]
+        self.assertEqual(len(labels), 4)
+        self.assertTrue(any("Glance" in t for t in labels))
+        self.assertTrue(any("HexParty" in t for t in labels))
+
+        # Glance 스트립 편집기를 열어 조건을 추가하면 통합 표에 표시되고 폼이 자동 접힌다.
+        detail.glance_strip_section.open_editor()
+        self.assertFalse(detail.glance_strip_section.cond_box.isHidden())
+        self.assertTrue(
+            self.ws.model.add_glance_strip_condition(
+                act,
+                GlanceStripCondition(source=gs.event_name or "", field="moving", op="eq", value="moving"),
+            )
+        )
+        detail.glance_strip_section.close_editor()
+        detail.refresh()
+        self.assertTrue(detail.lbl_issues.isHidden())
+        self.assertTrue(detail.lbl_no_cond.isHidden())
+        self.assertFalse(detail.non_bool_cond_table.isHidden())
+        self.assertEqual(detail.non_bool_cond_table.rowCount(), 1)
+        self.assertEqual(detail.non_bool_cond_table.item(0, 0).text(), "Glance")
+        self.assertIn("Moving", detail.non_bool_cond_table.item(0, 1).text())
+        self.assertIn("1", detail.lbl_cond_section.text())
+        # 화면 없는 조건 전용 동작은 빈 썸네일을 접어 세로 높이를 아낀다.
+        self.assertTrue(detail.screen_section.lbl_thumb.isHidden())
+        # 통합 표에서 × 클릭 시 해당 조건이 삭제된다.
+        detail.non_bool_cond_table.cellWidget(0, 2).click()
+        self.assertEqual(act.glance_strip_conditions, [])
+        self.assertTrue(detail.non_bool_cond_table.isHidden())
+        self.assertFalse(detail.lbl_issues.isHidden())
 
 
 if __name__ == "__main__":
