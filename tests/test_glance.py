@@ -337,6 +337,11 @@ class TestGlanceProbeAndWorkspace(unittest.TestCase):
         fill(96, 20, 16, 32, (51, 217, 64))
         draw_markers(80, 20, 32, 32, 16, 2)
 
+        # 1b) MovingUI (sync_id=23, 2 stripes: moving orange, still green)
+        fill(200, 20, 16, 32, (255, 140, 26))
+        fill(216, 20, 16, 32, (51, 217, 64))
+        draw_markers(200, 20, 32, 32, 23, 2)
+
         # 2) DruidFormUI (sync_id=20, 5 stripes)
         form_colors = [(217, 217, 217), (255, 217, 25), (191, 51, 38), (51, 204, 76), (178, 89, 242)]
         for i, col in enumerate(form_colors):
@@ -359,6 +364,13 @@ class TestGlanceProbeAndWorkspace(unittest.TestCase):
         by_key = {p.item_key: p for p in all_det.pixels}
         self.assertIn("combat", by_key)
         self.assertEqual(by_key["combat"].states[0].rgb, (230, 51, 51))
+        self.assertIn("moving", by_key)
+        self.assertEqual(by_key["moving"].sync_id, 23)
+        self.assertEqual(by_key["moving"].default_state_index, 0)
+        self.assertEqual(by_key["moving"].states[0].key, "moving")
+        self.assertEqual(by_key["moving"].states[0].rgb, (255, 140, 26))
+        self.assertEqual(by_key["moving"].states[1].key, "still")
+        self.assertEqual(by_key["moving"].states[1].rgb, (51, 217, 64))
         self.assertIn("druid_form:cat", by_key)
         self.assertIn("druid_form:bear", by_key)
         self.assertEqual(by_key["druid_form:cat"].states[0].rgb, (255, 217, 25))

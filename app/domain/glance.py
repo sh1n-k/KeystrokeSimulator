@@ -4,7 +4,7 @@ OS·Qt 의존이 없으며, Glance `Core/Cells.lua`의 `/gl sync` 규격과 1:1 
 - 좌측 마커 7칸(각 4px, 행 왼쪽 바깥 2px): [magenta, cyan, yellow, id_hi, id_lo, param_hi, param_lo]
 - 우측 마커 3칸(각 4px, 행 오른쪽 바깥 2px): [yellow, cyan, magenta]
 - ID 1..15: 게이지 행 (`param` = 칸 수, 홀수 칸=채움 색 / 짝수 칸=빈 칸 색)
-- ID 16..22: 단일 상태 박스 (`param` = 상태 색 수, 본체를 상태 색 세로 줄무늬로 분할)
+- ID 16..23: 단일 상태 박스 (`param` = 상태 색 수, 본체를 상태 색 세로 줄무늬로 분할)
 - ID 28..31: 다중 슬롯 창 (`param` = 최대 슬롯 수, 활성 슬롯마다 상태 색 세로 줄무늬)
 """
 
@@ -195,6 +195,17 @@ GLANCE_BOX_SPECS: dict[int, GlanceBoxSpec] = {
             GlanceStateMeta("impossible", "Impossible", "위험"),
         ),
         default_state_index=3,
+    ),
+    23: GlanceBoxSpec(
+        23,
+        "moving",
+        "Moving",
+        "이동 중",
+        (
+            GlanceStateMeta("moving", "Moving", "이동 중"),
+            GlanceStateMeta("still", "Standing", "정지 중"),
+        ),
+        default_state_index=0,
     ),
 }
 
