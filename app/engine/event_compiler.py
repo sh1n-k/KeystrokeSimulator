@@ -12,21 +12,21 @@ from typing import NotRequired, TypedDict
 from loguru import logger
 
 from app.domain.gauge import gauge_cell_points, gauge_start_position
-from app.domain.glance_strip import (
-    GlanceStripCondition,
-    glance_strip_capture_bounds,
-)
+from app.domain.glance_strip import GlanceStripCondition
 from app.domain.hexparty import (
-    HEXPARTY_UNITS,
     HexPartyAction,
     HexPartyCondition,
     HexPartySnapshot,
     Position,
-    hexparty_capture_bounds,
 )
 from app.domain.models import EventModel, GaugeCondition
+from app.domain.source_extensions import is_source_extension_mode
 from app.engine.image_frame import ImageFrame, Pixel
 from app.engine.modification_keys import normalize_key_name
+from app.engine.source_extensions import (
+    ENGINE_SOURCE_EXTENSIONS,
+    get_engine_source_extension,
+)
 from app.platform.system import MonitorUtils
 
 Rect = dict[str, int]
@@ -102,23 +102,6 @@ def cooldown_seconds(e: EventModel) -> float:
     return max(0, int(e.cooldown_ms or 0)) / 1000.0
 
 
-def normalize_unit_keys(
-    e: EventModel,
-    key_codes: dict[str, int],
-    warn_unsupported: Callable[[str, str], None] | None = None,
-) -> dict[str, str]:
-    if e.hexparty_action is None:
-        return {}
-    out: dict[str, str] = {}
-    for unit, raw_key in e.hexparty_action.unit_key_map().items():
-        norm = normalize_key_name(key_codes, raw_key)
-        if norm is not None:
-            out[unit] = norm
-        elif raw_key.strip() and warn_unsupported is not None:
-            warn_unsupported(e.event_name or "Unknown", raw_key.strip())
-    return out
-
-
 def build_gauge_event_data(e: EventModel) -> EventData | None:
     """게이지는 상태 전용이다. 조건·키는 쓰지 않고 칸 수만 만든다.
 
@@ -165,91 +148,6 @@ def build_gauge_event_data(e: EventModel) -> EventData | None:
     return data
 
 
-def build_hexparty_event_data(e: EventModel, key_codes: dict[str, int]) -> EventData:
-    top_left: Position | None = None
-    if e.latest_position is not None and e.clicked_position is not None:
-        top_left = (
-            e.latest_position[0] + e.clicked_position[0],
-            e.latest_position[1] + e.clicked_position[1],
-        )
-    bottom_right = e.hexparty_end_position
-    if top_left is not None and bottom_right is not None:
-        left, top, width, height = hexparty_capture_bounds(
-            top_left, bottom_right, include_power=True
-        )
-    else:
-        left, top, width, height = 0, 0, 1, 1
-    target_keys: dict[str, str] = {}
-    for unit, raw_key in (e.hexparty_target_keys or {}).items():
-        if unit not in HEXPARTY_UNITS or not raw_key:
-            continue
-        norm = normalize_key_name(key_codes, raw_key)
-        if norm is not None:
-            target_keys[unit] = norm
-    return {
-        "name": e.event_name or "Unknown",
-        "mode": "hexparty",
-        "invert": False,
-        "key": None,
-        "center_x": left,
-        "center_y": top,
-        "dur": None,
-        "rand": None,
-        "exec": False,
-        "group": None,
-        "priority": e.priority,
-        "conds": {},
-        "gconds": {},
-        "runtime_toggle_member": False,
-        "wait": False,
-        "region_w": width,
-        "region_h": height,
-        "rel_x": 0,
-        "rel_y": 0,
-        "hp_top_left": top_left,
-        "hp_bottom_right": bottom_right,
-        "hp_target_keys": target_keys,
-        "hp_target_delay_s": max(0, int(e.hexparty_target_delay_ms or 0)) / 1000.0,
-    }
-
-
-def build_glance_strip_event_data(e: EventModel) -> EventData:
-    top_left: Position | None = None
-    if e.latest_position is not None and e.clicked_position is not None:
-        top_left = (
-            e.latest_position[0] + e.clicked_position[0],
-            e.latest_position[1] + e.clicked_position[1],
-        )
-    bottom_right = e.glance_strip_end_position
-    if top_left is not None and bottom_right is not None:
-        left, top, width, height = glance_strip_capture_bounds(top_left, bottom_right)
-    else:
-        left, top, width, height = 0, 0, 1, 1
-    return {
-        "name": e.event_name or "Unknown",
-        "mode": "glance_strip",
-        "invert": False,
-        "key": None,
-        "center_x": left,
-        "center_y": top,
-        "dur": None,
-        "rand": None,
-        "exec": False,
-        "group": None,
-        "priority": e.priority,
-        "conds": {},
-        "gconds": {},
-        "runtime_toggle_member": False,
-        "wait": False,
-        "region_w": width,
-        "region_h": height,
-        "rel_x": 0,
-        "rel_y": 0,
-        "gs_top_left": top_left,
-        "gs_bottom_right": bottom_right,
-    }
-
-
 def _resolve_event_key(
     e: EventModel,
     key_codes: dict[str, int],
@@ -275,46 +173,38 @@ def compile_events(
         if not e.use_event or not e.has_processor_inputs():
             continue
 
-        if e.is_glance_strip():
-            events_data.append(build_glance_strip_event_data(e))
-            continue
-
-        if e.is_hexparty():
-            events_data.append(build_hexparty_event_data(e, key_codes))
+        if (ext := get_engine_source_extension(e.match_mode)) is not None:
+            events_data.append(ext.compile_source(e, key_codes))
             continue
 
         if e.is_screenless_input():
             key = _resolve_event_key(e, key_codes, warn_unsupported)
-            hp_unit_keys = normalize_unit_keys(e, key_codes, warn_unsupported)
-            events_data.append(
-                {
-                    "name": e.event_name or "Unknown",
-                    "mode": "none",
-                    "invert": False,
-                    "key": key,
-                    "center_x": 0,
-                    "center_y": 0,
-                    "dur": e.press_duration_ms,
-                    "rand": e.randomization_ms,
-                    "cooldown_s": cooldown_seconds(e),
-                    "exec": e.execute_action,
-                    "group": e.group_id,
-                    "priority": e.priority,
-                    "conds": e.conditions,
-                    "gconds": e.gauge_conditions,
-                    "hp_conds": list(e.hexparty_conditions),
-                    "hp_action": e.hexparty_action,
-                    "hp_unit_keys": hp_unit_keys,
-                    "gs_conds": list(e.glance_strip_conditions),
-                    "runtime_toggle_member": bool(e.runtime_toggle_member),
-                    "wait": bool(e.wait_action),
-                    "region_w": 1,
-                    "region_h": 1,
-                    "rel_x": 0,
-                    "rel_y": 0,
-                    "screenless": True,
-                }
-            )
+            evt_data: EventData = {
+                "name": e.event_name or "Unknown",
+                "mode": "none",
+                "invert": False,
+                "key": key,
+                "center_x": 0,
+                "center_y": 0,
+                "dur": e.press_duration_ms,
+                "rand": e.randomization_ms,
+                "cooldown_s": cooldown_seconds(e),
+                "exec": e.execute_action,
+                "group": e.group_id,
+                "priority": e.priority,
+                "conds": e.conditions,
+                "gconds": e.gauge_conditions,
+                "runtime_toggle_member": bool(e.runtime_toggle_member),
+                "wait": bool(e.wait_action),
+                "region_w": 1,
+                "region_h": 1,
+                "rel_x": 0,
+                "rel_y": 0,
+                "screenless": True,
+            }
+            for ext in ENGINE_SOURCE_EXTENSIONS:
+                ext.populate_event_data(evt_data, e, key_codes, warn_unsupported)
+            events_data.append(evt_data)
             continue
 
         mode = e.match_mode or "pixel"
@@ -347,10 +237,6 @@ def compile_events(
             "priority": e.priority,
             "conds": e.conditions,
             "gconds": e.gauge_conditions,
-            "hp_conds": list(e.hexparty_conditions),
-            "hp_action": e.hexparty_action,
-            "hp_unit_keys": normalize_unit_keys(e, key_codes, warn_unsupported),
-            "gs_conds": list(e.glance_strip_conditions),
             "runtime_toggle_member": bool(e.runtime_toggle_member),
             "wait": bool(e.wait_action),
             "region_w": 1,
@@ -358,6 +244,8 @@ def compile_events(
             "rel_x": 0,
             "rel_y": 0,
         }
+        for ext in ENGINE_SOURCE_EXTENSIONS:
+            ext.populate_event_data(evt_data, e, key_codes, warn_unsupported)
 
         if evt_data["mode"] == "region":
             r_size = e.region_size
@@ -413,7 +301,7 @@ def compile_events(
 
 def build_capture_rect(evt: EventData) -> Rect:
     cx, cy = evt["center_x"], evt["center_y"]
-    if evt["mode"] in ("gauge", "hexparty", "glance_strip"):
+    if evt["mode"] == "gauge" or is_source_extension_mode(evt["mode"]):
         return {
             "top": cy,
             "left": cx,
@@ -488,13 +376,9 @@ def build_capture_groups(
     for evt in sorted_events:
         if evt.get("screenless"):
             continue
-        if evt.get("mode") == "hexparty" and (
-            evt.get("hp_top_left") is None or evt.get("hp_bottom_right") is None
-        ):
-            continue
-        if evt.get("mode") == "glance_strip" and (
-            evt.get("gs_top_left") is None or evt.get("gs_bottom_right") is None
-        ):
+        if (
+            ext := get_engine_source_extension(evt.get("mode"))
+        ) is not None and not ext.has_capture_bounds(evt):
             continue
         evt_rect_raw = build_capture_rect(evt)
         clamped = clamp_to_screen(evt_rect_raw, *bounds) if bounds else evt_rect_raw

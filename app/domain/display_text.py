@@ -8,17 +8,18 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.domain.gauge import gauge_condition_text
-from app.domain.glance_strip import glance_strip_condition_text
-from app.domain.hexparty import (
-    hexparty_action_text,
-    hexparty_condition_text,
-)
 from app.domain.models import EventModel, GaugeCondition
 from app.domain.profile_events import (
     EventSection,
     event_has_screen,
     event_needs_attention,
     shared_conditions,
+)
+from app.domain.source_extensions import (
+    SOURCE_EXTENSIONS,
+    event_has_extension_trigger,
+    get_source_extension,
+    is_source_extension_event,
 )
 from app.utils.i18n import txt
 
@@ -63,26 +64,17 @@ def non_bool_condition_rows(
                 ref_name=name,
             )
         )
-    for idx, gs_cond in enumerate(event.glance_strip_conditions):
-        rows.append(
-            UnifiedConditionRow(
-                kind="glance_strip",
-                badge="Glance",
-                summary=f"{gs_cond.source}: {glance_strip_condition_text(gs_cond)}",
-                ref_name=gs_cond.source,
-                index=idx,
+    for ext in SOURCE_EXTENSIONS:
+        for item in ext.condition_rows(event):
+            rows.append(
+                UnifiedConditionRow(
+                    kind=ext.mode,
+                    badge=ext.badge,
+                    summary=item.summary,
+                    ref_name=item.ref_name,
+                    index=item.index,
+                )
             )
-        )
-    for idx, hp_cond in enumerate(event.hexparty_conditions):
-        rows.append(
-            UnifiedConditionRow(
-                kind="hexparty",
-                badge="HexParty",
-                summary=f"{hp_cond.source}: {hexparty_condition_text(hp_cond)}",
-                ref_name=hp_cond.source,
-                index=idx,
-            )
-        )
     return rows
 
 
@@ -90,8 +82,7 @@ def total_condition_count(event: EventModel) -> int:
     return (
         len(event.conditions)
         + len(event.gauge_conditions)
-        + len(event.glance_strip_conditions)
-        + len(event.hexparty_conditions)
+        + sum(ext.condition_count(event) for ext in SOURCE_EXTENSIONS)
     )
 
 
@@ -187,10 +178,8 @@ def condition_summary(
         else list(event.gauge_conditions.items())
     )
     parts.extend(gauge_condition_text(name, cond) for name, cond in gauge_rows)
-    parts.extend(hexparty_condition_text(cond) for cond in event.hexparty_conditions)
-    if event.hexparty_action is not None:
-        parts.append(hexparty_action_text(event.hexparty_action))
-    parts.extend(glance_strip_condition_text(cond) for cond in event.glance_strip_conditions)
+    for ext in SOURCE_EXTENSIONS:
+        parts.extend(ext.condition_summaries(event))
     text = " · ".join(parts)
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -248,14 +237,8 @@ def usage_text(user: EventModel, name: str) -> str:
         details.append(gauge_condition_text("", user.gauge_conditions[name]).strip())
     elif user.conditions.get(name) is False:
         details.append(txt("off", "꺼짐"))
-    for cond in user.hexparty_conditions:
-        if cond.source == name:
-            details.append(hexparty_condition_text(cond))
-    if user.hexparty_action is not None and user.hexparty_action.source == name:
-        details.append(hexparty_action_text(user.hexparty_action))
-    for cond in user.glance_strip_conditions:
-        if cond.source == name:
-            details.append(glance_strip_condition_text(cond))
+    for ext in SOURCE_EXTENSIONS:
+        details.extend(ext.usage_details(user, name))
     detail = " · ".join(d for d in details if d)
     return f"{label} ({detail})" if detail else label
 
@@ -263,18 +246,8 @@ def usage_text(user: EventModel, name: str) -> str:
 def row_detail(
     event: EventModel, order: Mapping[str, int] | None = None
 ) -> str:
-    if event.is_glance_strip():
-        if event.latest_position is not None and event.clicked_position is not None:
-            x = event.latest_position[0] + event.clicked_position[0]
-            y = event.latest_position[1] + event.clicked_position[1]
-            return f"Glance Strip ({x}, {y})"
-        return txt("Glance Strip (auto)", "Glance 스트립 (자동 탐색)")
-    if event.is_hexparty():
-        if event.latest_position is not None and event.clicked_position is not None:
-            x = event.latest_position[0] + event.clicked_position[0]
-            y = event.latest_position[1] + event.clicked_position[1]
-            return f"HexParty ({x}, {y})"
-        return txt("HexParty (auto)", "HexParty (자동 탐색)")
+    if (ext := get_source_extension(event.match_mode)) is not None:
+        return ext.row_detail(event)
     if event.is_gauge():
         return txt("{n} cells", "{n}칸", n=event.gauge_cells)
     if event.execute_action or event.is_derived_state():
@@ -294,18 +267,15 @@ def row_badges(
         badges.append(txt("off", "꺼짐"))
     if event_needs_attention(event):
         badges.append(txt("no key", "키 없음"))
-    if event.is_glance_strip():
-        badges.append("Glance")
-    if event.is_hexparty():
-        badges.append("HexParty")
+    if (ext := get_source_extension(event.match_mode)) is not None:
+        badges.append(ext.badge)
     if event.is_gauge():
         badges.append(txt("gauge", "게이지"))
     if event.is_derived_state():
         badges.append(txt("derived", "파생"))
     elif (
         not event.execute_action
-        and not event.is_hexparty()
-        and not event.is_glance_strip()
+        and not is_source_extension_event(event)
         and not event_has_screen(event)
     ):
         badges.append(txt("no screen", "화면 없음"))
@@ -314,9 +284,7 @@ def row_badges(
         and not event_has_screen(event)
         and not event.conditions
         and not event.gauge_conditions
-        and not event.hexparty_conditions
-        and event.hexparty_action is None
-        and not event.glance_strip_conditions
+        and not event_has_extension_trigger(event)
     ):
         badges.append(txt("no trigger", "조건·화면 없음"))
     if event.execute_action and referenced:

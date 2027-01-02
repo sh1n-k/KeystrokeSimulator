@@ -12,11 +12,8 @@ from typing import Protocol
 from loguru import logger
 
 from app.domain.gauge import drop_detected
-from app.domain.glance_strip import (
-    GlanceStripSnapshot,
-    glance_strip_capture_bounds,
-)
-from app.domain.hexparty import HEXPARTY_DELTA_WINDOW_MAX_MS, HexPartySnapshot
+from app.domain.glance_strip import GlanceStripSnapshot
+from app.domain.hexparty import HexPartySnapshot
 from app.domain.models import EventModel, ModificationKeys, UserSettings
 from app.engine.cycle_decision import decide_cycle, event_execution_signature
 from app.engine.event_compiler import (
@@ -29,17 +26,10 @@ from app.engine.event_compiler import (
     build_capture_groups,
     build_capture_rect,
     build_gauge_event_data,
-    build_hexparty_event_data,
     clamp_to_screen,
     compile_events,
     cooldown_seconds,
-    normalize_unit_keys,
 )
-from app.engine.glance_strip_probe import (
-    locate_glance_strip_on_screen,
-    probe_glance_strip_at,
-)
-from app.engine.hexparty_probe import locate_hexparty_on_screen, probe_hexparty_at
 from app.engine.image_frame import ImageFrame
 from app.engine.modification_keys import ModificationKeyHandler
 from app.engine.repeated_error_log import RepeatedErrorLog
@@ -55,8 +45,12 @@ from app.engine.screen_matcher import (
     check_event_match,
     extract_roi,
     read_gauge_frame,
-    read_glance_strip_frame,
-    read_hexparty_frame,
+)
+from app.engine.source_extensions import (
+    SourceExtensionRuntime,
+    create_extension_runtimes,
+    get_glance_strip_snapshots,
+    get_hexparty_snapshots,
 )
 from app.platform.key_injector import KeySimulator
 from app.platform.keys import KeyUtils
@@ -140,10 +134,10 @@ class KeystrokeProcessor:
         self._roi_warn_logged: set[str] = set()
         self._unsupported_key_warned: set[str] = set()
         self._cooldown_until: dict[str, float] = {}
-        self._hp_unit_cooldown_until: dict[tuple[str, str], float] = {}
         self._init_gauge_state()
-        self._init_hexparty_state()
-        self._init_glance_strip_state()
+        self._extension_runtimes: dict[str, SourceExtensionRuntime] = (
+            self._create_extension_runtimes()
+        )
 
         self.mod_handler = ModificationKeyHandler(
             self.key_codes,
@@ -248,14 +242,8 @@ class KeystrokeProcessor:
     def _gauge_event_data(e: EventModel) -> EventData | None:
         return build_gauge_event_data(e)
 
-    def _normalize_unit_keys(self, e: EventModel) -> dict[str, str]:
-        return normalize_unit_keys(e, self.key_codes, self._warn_unsupported_key)
-
-    def _hexparty_event_data(self, e: EventModel) -> EventData:
-        return build_hexparty_event_data(e, self.key_codes)
-
     # ------------------------------------------------------------------
-    # 게이지 / HexParty 상태
+    # 게이지 / 확장 소스 상태
     # ------------------------------------------------------------------
 
     def _init_gauge_state(self) -> None:
@@ -310,188 +298,49 @@ class KeystrokeProcessor:
         except Exception as exc:
             logger.debug(f"Gauge value callback failed: {exc}")
 
-    def _init_hexparty_state(self) -> None:
-        self.hexparty_snapshots: dict[str, HexPartySnapshot] = {}
-        self._hexparty_history: dict[
-            str, dict[tuple[str, str], deque[tuple[float, int]]]
-        ] = {}
-        self._hexparty_pending: dict[str, HexPartySnapshot] = {}
-        self._hexparty_emitted: list[HexPartyReading] | None = None
+    def _create_extension_runtimes(self) -> dict[str, SourceExtensionRuntime]:
+        return create_extension_runtimes(
+            on_hexparty_values=getattr(self, "_on_hexparty_values", None)
+        )
 
-    def _ensure_hexparty_located(self) -> None:
-        """실행 시작 시 HexParty 좌표가 없거나 마커가 맞지 않으면 1회 전체 화면 자동 탐색."""
+    def _get_extension_runtimes(self) -> dict[str, SourceExtensionRuntime]:
+        runtimes: dict[str, SourceExtensionRuntime] | None = getattr(
+            self, "_extension_runtimes", None
+        )
+        if runtimes is None:
+            runtimes = self._create_extension_runtimes()
+            self._extension_runtimes = runtimes
+        return runtimes
+
+    @property
+    def hexparty_snapshots(self) -> dict[str, HexPartySnapshot]:
+        return get_hexparty_snapshots(self._get_extension_runtimes())
+
+    @property
+    def glance_strip_snapshots(self) -> dict[str, GlanceStripSnapshot]:
+        return get_glance_strip_snapshots(self._get_extension_runtimes())
+
+    def _ensure_extensions_located(self) -> None:
+        """실행 시작 시 좌표가 없거나 마커가 맞지 않는 확장 소스를 1회 자동 탐색."""
         if self._should_stop():
             return
-        hp_events = [
-            evt for evt in self.event_data_list if evt.get("mode") == "hexparty"
-        ]
-        if not hp_events:
-            return
-        bounds = MonitorUtils.get_primary_size()
+        bounds: tuple[int, int] | None = None
         changed = False
-        cached_locate: tuple[tuple[int, int], tuple[int, int]] | None = None
-        locate_attempted = False
-        from app.domain.hexparty import hexparty_capture_bounds
-
-        for evt in hp_events:
+        for runtime in self._get_extension_runtimes().values():
             if self._should_stop():
                 return
-            tl = evt.get("hp_top_left")
-            br = evt.get("hp_bottom_right")
-            if tl is not None and br is not None:
-                check = probe_hexparty_at(tl, br, bounds, timeout_s=0.6)
-                if check.ok:
-                    continue
-            if self._should_stop():
-                return
-            if not locate_attempted:
-                locate_attempted = True
-                res = locate_hexparty_on_screen(bounds, timeout_s=1.0)
-                if res.ok and res.top_left is not None and res.bottom_right is not None:
-                    cached_locate = (res.top_left, res.bottom_right)
-            if cached_locate is not None:
-                new_tl, new_br = cached_locate
-                left, top, width, height = hexparty_capture_bounds(
-                    new_tl, new_br, include_power=True
-                )
-                evt["hp_top_left"] = new_tl
-                evt["hp_bottom_right"] = new_br
-                evt["center_x"] = left
-                evt["center_y"] = top
-                evt["region_w"] = width
-                evt["region_h"] = height
-                changed = True
-                logger.info(
-                    f"HexParty '{evt['name']}' auto-located at {new_tl}..{new_br}"
-                )
-            else:
-                logger.warning(
-                    f"HexParty '{evt['name']}' sync marker not found at start"
-                )
-        if changed:
-            self.main_capture_groups = self._build_capture_groups(self.event_data_list)
-
-    def _read_hexparty(self, img: ImageFrame, evt: EventData) -> HexPartySnapshot:
-        return read_hexparty_frame(img, evt)
-
-    def _init_glance_strip_state(self) -> None:
-        self.glance_strip_snapshots: dict[str, GlanceStripSnapshot] = {}
-        self._glance_strip_pending: dict[str, GlanceStripSnapshot] = {}
-
-    def _ensure_glance_strip_located(self) -> None:
-        """실행 시작 시 Glance 스트립 좌표가 없거나 마커가 맞지 않으면 1회 자동 탐색."""
-        if self._should_stop():
-            return
-        gs_events = [
-            evt for evt in self.event_data_list if evt.get("mode") == "glance_strip"
-        ]
-        if not gs_events:
-            return
-        bounds = MonitorUtils.get_primary_size()
-        changed = False
-        cached_locate: tuple[tuple[int, int], tuple[int, int]] | None = None
-        locate_attempted = False
-        for evt in gs_events:
-            if self._should_stop():
-                return
-            tl = evt.get("gs_top_left")
-            br = evt.get("gs_bottom_right")
-            if tl is not None and br is not None:
-                check = probe_glance_strip_at(tl, br, bounds, timeout_s=0.6)
-                if check.ok:
-                    continue
-            if self._should_stop():
-                return
-            if not locate_attempted:
-                locate_attempted = True
-                res = locate_glance_strip_on_screen(bounds, timeout_s=1.0)
-                if res.ok and res.top_left is not None and res.bottom_right is not None:
-                    cached_locate = (res.top_left, res.bottom_right)
-            if cached_locate is not None:
-                new_tl, new_br = cached_locate
-                left, top, width, height = glance_strip_capture_bounds(new_tl, new_br)
-                evt["gs_top_left"] = new_tl
-                evt["gs_bottom_right"] = new_br
-                evt["center_x"] = left
-                evt["center_y"] = top
-                evt["region_w"] = width
-                evt["region_h"] = height
-                changed = True
-                logger.info(
-                    f"Glance Strip '{evt['name']}' auto-located at {new_tl}..{new_br}"
-                )
-            else:
-                logger.warning(
-                    f"Glance Strip '{evt['name']}' sync marker not found at start"
-                )
-        if changed:
-            self.main_capture_groups = self._build_capture_groups(self.event_data_list)
-
-    def _commit_glance_strip_readings(self) -> None:
-        if not hasattr(self, "_glance_strip_pending"):
-            return
-        pending, self._glance_strip_pending = self._glance_strip_pending, {}
-        if not pending:
-            return
-        for name, snap in pending.items():
-            self.glance_strip_snapshots[name] = snap
-
-    def _commit_hexparty_readings(self, now: float) -> None:
-        if not hasattr(self, "_hexparty_pending"):
-            return
-        pending, self._hexparty_pending = self._hexparty_pending, {}
-        sources = {
-            evt["name"]: evt
-            for evt in self.event_data_list
-            if evt.get("mode") == "hexparty"
-        }
-        if not sources:
-            return
-        max_window_s = HEXPARTY_DELTA_WINDOW_MAX_MS / 1000.0
-        for name, snap in pending.items():
-            if name not in sources:
+            if not runtime.has_sources(self.event_data_list):
                 continue
-            self.hexparty_snapshots[name] = snap
-            if not snap.valid:
-                continue
-            src_hist = self._hexparty_history.setdefault(name, {})
-            for unit, reading in snap.units.items():
-                if reading.status in ("dead", "absent"):
-                    src_hist.pop((unit, "health"), None)
-                    src_hist.pop((unit, "power"), None)
-                    continue
-                if reading.status != "ok":
-                    continue
-                for metric, val in (
-                    ("health", reading.hp_pct),
-                    ("power", reading.mp_pct),
-                ):
-                    if val is None:
-                        continue
-                    hist = src_hist.setdefault((unit, metric), deque())
-                    hist.append((now, val))
-                    cutoff = now - max_window_s
-                    while hist and hist[0][0] < cutoff:
-                        hist.popleft()
-        self._emit_hexparty_values(sources)
-
-    def _emit_hexparty_values(self, sources: dict[str, EventData]) -> None:
-        if self._on_hexparty_values is None:
-            return
-        readings: list[HexPartyReading] = [
-            (
-                name,
-                self.hexparty_snapshots.get(name, HexPartySnapshot(valid=False)),
-            )
-            for name in sources
-        ]
-        if readings == self._hexparty_emitted:
-            return
-        self._hexparty_emitted = readings
-        try:
-            self._on_hexparty_values(readings)
-        except Exception as exc:
-            logger.debug(f"HexParty value callback failed: {exc}")
+            if bounds is None:
+                bounds = MonitorUtils.get_primary_size()
+            if runtime.locate_sources(
+                self.event_data_list,
+                bounds=bounds,
+                should_stop=self._should_stop,
+            ):
+                changed = True
+        if changed and not self._should_stop():
+            self.main_capture_groups = self._build_capture_groups(self.event_data_list)
 
     # ------------------------------------------------------------------
     # 메인 루프
@@ -515,8 +364,7 @@ class KeystrokeProcessor:
 
         last_proc_check_time = 0.0
         proc_check_interval = 0.3
-        self._ensure_hexparty_located()
-        self._ensure_glance_strip_located()
+        self._ensure_extensions_located()
         backend = open_screen_backend(self.main_capture_groups)
         self._screen_backend = backend
         mod_errors = RepeatedErrorLog("Modifier key handling failed")
@@ -647,14 +495,15 @@ class KeystrokeProcessor:
     def _capture_match_states(self, backend: ScreenBackend) -> dict[str, bool] | None:
         local_match_states: dict[str, bool] = {}
         self._gauge_pending = {}
-        self._hexparty_pending = {}
-        self._glance_strip_pending = {}
+        runtimes = self._get_extension_runtimes()
+        for runtime in runtimes.values():
+            runtime.begin_capture()
         frames = backend.grab(self.main_capture_groups)
         for group, img in zip(self.main_capture_groups, frames, strict=True):
             if img is None:
                 self._gauge_pending = {}
-                self._hexparty_pending = {}
-                self._glance_strip_pending = {}
+                for runtime in runtimes.values():
+                    runtime.discard_pending()
                 return None
             local_match_states.update(
                 self._evaluate_capture_group(img, group["events"])
@@ -665,21 +514,16 @@ class KeystrokeProcessor:
         self, img: ImageFrame, events: list[EventData]
     ) -> dict[str, bool]:
         local_match_states: dict[str, bool] = {}
+        runtimes = self._get_extension_runtimes()
         for evt in events:
             if evt.get("mode") == "gauge":
                 value = self._read_gauge(img, evt)
                 self._gauge_pending[evt["name"]] = value
                 local_match_states[evt["name"]] = value is not None
                 continue
-            if evt.get("mode") == "hexparty":
-                snap = self._read_hexparty(img, evt)
-                self._hexparty_pending[evt["name"]] = snap
-                local_match_states[evt["name"]] = snap.valid
-                continue
-            if evt.get("mode") == "glance_strip":
-                gs_snap = read_glance_strip_frame(img, evt)
-                self._glance_strip_pending[evt["name"]] = gs_snap
-                local_match_states[evt["name"]] = gs_snap.valid
+            runtime = runtimes.get(evt.get("mode", ""))
+            if runtime is not None:
+                local_match_states[evt["name"]] = runtime.read_frame(img, evt)
                 continue
             local_match_states[evt["name"]] = self._check_match(img, evt)
         return local_match_states
@@ -689,19 +533,16 @@ class KeystrokeProcessor:
     ) -> None:
         now = time.monotonic()
         self._commit_gauge_readings(now)
-        self._commit_hexparty_readings(now)
-        self._commit_glance_strip_readings()
+        runtimes = self._get_extension_runtimes()
+        for runtime in runtimes.values():
+            runtime.commit_readings(self.event_data_list, now)
         base_states, runtime_toggle_active = self._state_snapshot()
         cooling = {
             name for name, until in self._cooldown_until.items() if until > now
         }
-        hp_unit_cooling: dict[str, set[str]] = {}
-        unit_cooldowns: dict[tuple[str, str], float] = getattr(
-            self, "_hp_unit_cooldown_until", {}
-        )
-        for (evt_name, unit), until in unit_cooldowns.items():
-            if until > now:
-                hp_unit_cooling.setdefault(evt_name, set()).add(unit)
+        extension_states = {
+            mode: runtime.cycle_state(now) for mode, runtime in runtimes.items()
+        }
         local_states, final_events = decide_cycle(
             self.event_data_list,
             local_match_states,
@@ -710,10 +551,7 @@ class KeystrokeProcessor:
             gauge_values=self.gauge_values,
             gauge_dropping=self.gauge_dropping,
             cooling=cooling,
-            hexparty_snapshots=getattr(self, "hexparty_snapshots", {}),
-            hexparty_histories=getattr(self, "_hexparty_history", {}),
-            hexparty_unit_cooling=hp_unit_cooling,
-            glance_strip_snapshots=getattr(self, "glance_strip_snapshots", {}),
+            extension_states=extension_states,
             now=now,
         )
 
@@ -897,20 +735,8 @@ class KeystrokeProcessor:
             cooldown_s = evt.get("cooldown_s", 0.0)
             if cooldown_s > 0:
                 self._start_cooldown(evt, cooldown_s)
-            hp_action = evt.get("hp_action")
-            selected_unit = evt.get("hp_selected_unit")
-            if (
-                hp_action is not None
-                and hp_action.unit_cooldown_ms > 0
-                and selected_unit
-            ):
-                unit_cooldowns = getattr(self, "_hp_unit_cooldown_until", None)
-                if unit_cooldowns is None:
-                    unit_cooldowns = {}
-                    self._hp_unit_cooldown_until = unit_cooldowns
-                unit_cooldowns[(evt["name"], selected_unit)] = (
-                    time.monotonic() + hp_action.unit_cooldown_ms / 1000.0
-                )
+            for runtime in self._get_extension_runtimes().values():
+                runtime.on_action_executed(evt, clock=time.monotonic)
 
     def _emit_key_pressed(self, name: str, key: str) -> None:
         callback = self._on_key_pressed

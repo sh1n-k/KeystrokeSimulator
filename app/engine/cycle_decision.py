@@ -10,21 +10,18 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from app.domain.gauge import gauge_condition_matches
-from app.domain.glance_strip import (
-    GlanceStripSnapshot,
-    glance_strip_condition_matches,
-)
-from app.domain.hexparty import (
-    HEXPARTY_UNITS,
-    HexPartySnapshot,
-    HistoryEntry,
-    evaluate_hexparty_action,
-    hexparty_condition_matches,
-)
+from app.domain.glance_strip import GlanceStripSnapshot
+from app.domain.hexparty import HexPartySnapshot, HistoryEntry
+from app.domain.source_extensions import is_source_extension_mode
 from app.engine.image_frame import pixel_from_object
+from app.engine.source_extensions import (
+    ENGINE_SOURCE_EXTENSIONS,
+    ExtensionCycleState,
+    build_extension_states,
+)
 
 if TYPE_CHECKING:
-    from app.engine.processor import EventData
+    from app.engine.event_compiler import EventData
 
 
 def gauge_conditions_match(
@@ -42,48 +39,6 @@ def gauge_conditions_match(
     return True
 
 
-def hexparty_conditions_match(
-    evt: EventData,
-    hexparty_snapshots: Mapping[str, HexPartySnapshot],
-    hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]],
-    now: float,
-) -> bool:
-    for cond in evt.get("hp_conds") or ():
-        snap = hexparty_snapshots.get(cond.source)
-        hist = hexparty_histories.get(cond.source, {})
-        if not hexparty_condition_matches(cond, snap, hist, now):
-            return False
-    return True
-
-
-def glance_strip_conditions_match(
-    evt: EventData,
-    glance_strip_snapshots: Mapping[str, GlanceStripSnapshot],
-) -> bool:
-    for cond in evt.get("gs_conds") or ():
-        snap = glance_strip_snapshots.get(cond.source)
-        if not glance_strip_condition_matches(cond, snap):
-            return False
-    return True
-
-
-def _unmapped_hexparty_units(
-    evt: EventData, sources_by_name: Mapping[str, EventData]
-) -> frozenset[str]:
-    """키 매핑이 없어 실행할 수 없는 HexParty 유닛 집합."""
-    hp_action = evt.get("hp_action")
-    if hp_action is None:
-        return frozenset()
-    if hp_action.binding_mode == "target_then_skill":
-        if not evt.get("key"):
-            return frozenset(HEXPARTY_UNITS)
-        src = sources_by_name.get(hp_action.source)
-        target_keys = src.get("hp_target_keys", {}) if src is not None else {}
-        return frozenset(u for u in HEXPARTY_UNITS if not target_keys.get(u))
-    unit_key_map = evt.get("hp_unit_keys") or {}
-    return frozenset(u for u in HEXPARTY_UNITS if not unit_key_map.get(u))
-
-
 def _resolve_effective_states_impl(
     events: list[EventData],
     match_states: Mapping[str, bool],
@@ -92,24 +47,13 @@ def _resolve_effective_states_impl(
     runtime_toggle_active: bool,
     gauge_values: Mapping[str, int | None],
     gauge_dropping: Mapping[str, bool],
-    hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
-    hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
-    | None = None,
-    hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
-    glance_strip_snapshots: Mapping[str, GlanceStripSnapshot] | None = None,
+    extension_states: Mapping[str, ExtensionCycleState],
     now: float = 0.0,
-    selected_units_out: dict[str, str] | None = None,
+    action_selections_out: dict[tuple[str, str], object] | None = None,
 ) -> dict[str, bool]:
     events_by_name = {evt["name"]: evt for evt in events}
-    sources_by_name = {
-        evt["name"]: evt for evt in events if evt.get("mode") == "hexparty"
-    }
     resolved: dict[str, bool] = {}
     visiting: set[str] = set()
-    hp_snaps = hexparty_snapshots or {}
-    hp_hists = hexparty_histories or {}
-    hp_unit_cool = hexparty_unit_cooling or {}
-    gs_snaps = glance_strip_snapshots or {}
 
     def resolve(name: str) -> bool:
         if name in resolved:
@@ -133,13 +77,12 @@ def _resolve_effective_states_impl(
         visiting.add(name)
         for cond_name, expected in evt["conds"].items():
             cond_evt = events_by_name.get(cond_name)
-            if cond_evt is not None and cond_evt.get("mode") in (
-                "gauge",
-                "hexparty",
-                "glance_strip",
+            if cond_evt is not None and (
+                cond_evt.get("mode") == "gauge"
+                or is_source_extension_mode(cond_evt.get("mode"))
             ):
-                # 게이지·HexParty는 전용 조건으로만 판정한다. bool 조건으로 걸리면
-                # '읽힘 여부'가 되어 !게이지가 못 읽을 때 참이 되므로 거짓으로 둔다.
+                # 게이지·확장 소스는 전용 조건으로만 판정한다. bool 조건으로 걸리면
+                # '읽힘 여부'가 되어 !소스가 못 읽을 때 참이 되므로 거짓으로 둔다.
                 visiting.discard(name)
                 resolved[name] = False
                 return False
@@ -157,29 +100,19 @@ def _resolve_effective_states_impl(
         if not gauge_conditions_match(evt, gauge_values, gauge_dropping):
             resolved[name] = False
             return False
-        if not hexparty_conditions_match(evt, hp_snaps, hp_hists, now):
-            resolved[name] = False
-            return False
-        if not glance_strip_conditions_match(evt, gs_snaps):
-            resolved[name] = False
-            return False
-        hp_action = evt.get("hp_action")
-        if hp_action is not None:
-            blocked = set(hp_unit_cool.get(name, ())) | _unmapped_hexparty_units(
-                evt, sources_by_name
-            )
-            target_unit = evaluate_hexparty_action(
-                hp_action,
-                hp_snaps.get(hp_action.source),
-                hp_hists.get(hp_action.source, {}),
-                now,
-                blocked_units=blocked,
-            )
-            if target_unit is None:
+        for ext in ENGINE_SOURCE_EXTENSIONS:
+            ext_state = extension_states.get(ext.mode)
+            if not ext.conditions_match(evt, ext_state, now):
                 resolved[name] = False
                 return False
-            if selected_units_out is not None:
-                selected_units_out[name] = target_unit
+            ok, selection = ext.select_action_target(
+                evt, events_by_name, ext_state, now
+            )
+            if not ok:
+                resolved[name] = False
+                return False
+            if selection is not None and action_selections_out is not None:
+                action_selections_out[(ext.mode, name)] = selection
         resolved[name] = True
         return True
 
@@ -197,6 +130,7 @@ def resolve_effective_states(
     runtime_toggle_active: bool,
     gauge_values: Mapping[str, int | None],
     gauge_dropping: Mapping[str, bool],
+    extension_states: Mapping[str, ExtensionCycleState] | None = None,
     hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
     hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
     | None = None,
@@ -211,6 +145,13 @@ def resolve_effective_states(
     - 같은 루프 내 이벤트 조건은 재귀적으로 해석(엄격 체인)
     - 이번 이벤트 목록에 없는 조건 이름은 base_states(이전 상태)로 판정
     """
+    ext_states = build_extension_states(
+        extension_states=extension_states,
+        hexparty_snapshots=hexparty_snapshots,
+        hexparty_histories=hexparty_histories,
+        hexparty_unit_cooling=hexparty_unit_cooling,
+        glance_strip_snapshots=glance_strip_snapshots,
+    )
     return _resolve_effective_states_impl(
         events,
         match_states,
@@ -218,10 +159,7 @@ def resolve_effective_states(
         runtime_toggle_active=runtime_toggle_active,
         gauge_values=gauge_values,
         gauge_dropping=gauge_dropping,
-        hexparty_snapshots=hexparty_snapshots,
-        hexparty_histories=hexparty_histories,
-        hexparty_unit_cooling=hexparty_unit_cooling,
-        glance_strip_snapshots=glance_strip_snapshots,
+        extension_states=ext_states,
         now=now,
     )
 
@@ -274,10 +212,7 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
     conds = evt.get("conds", {})
     cond_sig = tuple(sorted((str(k), bool(v)) for k, v in conds.items()))
     gauge_sig = tuple(sorted((evt.get("gconds") or {}).items()))
-    hp_cond_sig = tuple(evt.get("hp_conds") or ())
-    hp_action_sig = evt.get("hp_action")
-    hp_unit_keys_sig = tuple(sorted((evt.get("hp_unit_keys") or {}).items()))
-    gs_cond_sig = tuple(evt.get("gs_conds") or ())
+    ext_sig = tuple(ext.signature_part(evt) for ext in ENGINE_SOURCE_EXTENSIONS)
 
     return (
         evt.get("center_x"),
@@ -293,10 +228,7 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
         evt.get("priority"),
         cond_sig,
         gauge_sig,
-        hp_cond_sig,
-        hp_action_sig,
-        hp_unit_keys_sig,
-        gs_cond_sig,
+        ext_sig,
     )
 
 
@@ -312,52 +244,6 @@ def dedupe_events_for_execution(events: list[EventData]) -> list[EventData]:
     return deduped
 
 
-def _resolve_dynamic_hexparty_key(
-    evt: EventData,
-    sources_by_name: Mapping[str, EventData],
-    hp_snaps: Mapping[str, HexPartySnapshot],
-    hp_hists: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]],
-    now: float,
-    *,
-    blocked_units: Collection[str] = (),
-    preselected_unit: str | None = None,
-) -> EventData | None:
-    hp_action = evt.get("hp_action")
-    if hp_action is None:
-        return evt
-    unit = preselected_unit
-    if unit is None:
-        blocked = set(blocked_units) | _unmapped_hexparty_units(evt, sources_by_name)
-        unit = evaluate_hexparty_action(
-            hp_action,
-            hp_snaps.get(hp_action.source),
-            hp_hists.get(hp_action.source, {}),
-            now,
-            blocked_units=blocked,
-        )
-    if unit is None:
-        return None
-    resolved_evt: EventData = dict(evt)  # type: ignore[assignment]
-    resolved_evt["hp_selected_unit"] = unit
-    if hp_action.binding_mode == "target_then_skill":
-        src = sources_by_name.get(hp_action.source)
-        target_keys = src.get("hp_target_keys", {}) if src is not None else {}
-        tkey = target_keys.get(unit)
-        if not tkey or not evt.get("key"):
-            return None
-        resolved_evt["target_key"] = tkey
-        resolved_evt["target_delay_s"] = (
-            src.get("hp_target_delay_s", 0.04) if src is not None else 0.04
-        )
-        return resolved_evt
-    unit_key_map = evt.get("hp_unit_keys") or {}
-    ukey = unit_key_map.get(unit)
-    if not ukey:
-        return None
-    resolved_evt["key"] = ukey
-    return resolved_evt
-
-
 def decide_cycle(
     events: list[EventData],
     capture_match_states: Mapping[str, bool],
@@ -367,6 +253,7 @@ def decide_cycle(
     gauge_values: Mapping[str, int | None],
     gauge_dropping: Mapping[str, bool],
     cooling: Collection[str] = frozenset(),
+    extension_states: Mapping[str, ExtensionCycleState] | None = None,
     hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
     hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
     | None = None,
@@ -385,11 +272,14 @@ def decide_cycle(
     for evt in events:
         if evt.get("screenless"):
             match_states[evt["name"]] = True
-    hp_snaps = hexparty_snapshots or {}
-    hp_hists = hexparty_histories or {}
-    hp_unit_cool = hexparty_unit_cooling or {}
-    gs_snaps = glance_strip_snapshots or {}
-    selected_units: dict[str, str] = {}
+    ext_states = build_extension_states(
+        extension_states=extension_states,
+        hexparty_snapshots=hexparty_snapshots,
+        hexparty_histories=hexparty_histories,
+        hexparty_unit_cooling=hexparty_unit_cooling,
+        glance_strip_snapshots=glance_strip_snapshots,
+    )
+    action_selections: dict[tuple[str, str], object] = {}
     states = _resolve_effective_states_impl(
         events,
         match_states,
@@ -397,16 +287,11 @@ def decide_cycle(
         runtime_toggle_active=runtime_toggle_active,
         gauge_values=gauge_values,
         gauge_dropping=gauge_dropping,
-        hexparty_snapshots=hp_snaps,
-        hexparty_histories=hp_hists,
-        hexparty_unit_cooling=hp_unit_cool,
-        glance_strip_snapshots=gs_snaps,
+        extension_states=ext_states,
         now=now,
-        selected_units_out=selected_units,
+        action_selections_out=action_selections,
     )
-    sources_by_name = {
-        evt["name"]: evt for evt in events if evt.get("mode") == "hexparty"
-    }
+    events_by_name = {evt["name"]: evt for evt in events}
     executable: list[EventData] = []
     for evt in events:
         if (
@@ -414,15 +299,17 @@ def decide_cycle(
             and states.get(evt["name"], False)
             and evt["name"] not in cooling
         ):
-            resolved_evt = _resolve_dynamic_hexparty_key(
-                evt,
-                sources_by_name,
-                hp_snaps,
-                hp_hists,
-                now,
-                blocked_units=hp_unit_cool.get(evt["name"], ()),
-                preselected_unit=selected_units.get(evt["name"]),
-            )
+            resolved_evt: EventData | None = evt
+            for ext in ENGINE_SOURCE_EXTENSIONS:
+                if resolved_evt is None:
+                    break
+                resolved_evt = ext.resolve_action(
+                    resolved_evt,
+                    events_by_name,
+                    ext_states.get(ext.mode),
+                    now,
+                    selection=action_selections.get((ext.mode, evt["name"])),
+                )
             if resolved_evt is not None:
                 executable.append(resolved_evt)
     return states, dedupe_events_for_execution(select_by_group_priority(executable))

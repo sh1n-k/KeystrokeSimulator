@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Literal
 
 from app.domain.models import EventModel, ProfileModel
 from app.domain.profile_events import clone_event
+from app.domain.source_extensions import map_extension_references
 from app.domain.validation import find_duplicate_event_names, normalized_event_name
 from app.utils.i18n import txt
 from app.domain.runtime_toggle import (
@@ -51,26 +52,12 @@ def namespace_event(
         for raw_key, cond in (event.gauge_conditions or {}).items()
         if (key := normalized_event_name(raw_key))
     }
-    cloned.hexparty_conditions = [
-        replace(cond, source=namespaced_token(profile_name, key))
-        for cond in (event.hexparty_conditions or [])
-        if (key := normalized_event_name(cond.source))
-    ]
-    if event.hexparty_action is not None:
-        key = normalized_event_name(event.hexparty_action.source)
-        cloned.hexparty_action = (
-            replace(
-                event.hexparty_action,
-                source=namespaced_token(profile_name, key),
-            )
-            if key
-            else None
-        )
-    cloned.glance_strip_conditions = [
-        replace(cond, source=namespaced_token(profile_name, key))
-        for cond in (event.glance_strip_conditions or [])
-        if (key := normalized_event_name(cond.source))
-    ]
+    map_extension_references(
+        cloned,
+        lambda raw: namespaced_token(profile_name, key)
+        if (key := normalized_event_name(raw))
+        else None,
+    )
     if not keep_runtime_toggle_member:
         # Stale members on toggle-disabled profiles must not join the session toggle.
         cloned.runtime_toggle_member = False

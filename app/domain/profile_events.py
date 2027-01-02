@@ -5,6 +5,13 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
 from app.domain.models import EventModel, ProfileModel
+from app.domain.source_extensions import (
+    SOURCE_EXTENSIONS,
+    detach_extension_fields,
+    extension_referenced_names,
+    is_source_extension_event,
+    map_extension_references,
+)
 
 
 def clone_event(
@@ -19,16 +26,15 @@ def clone_event(
         if copy_image and event.held_screenshot is not None
         else event.held_screenshot
     )
-    return replace(
+    cloned = replace(
         event,
         event_name=event.event_name if event_name is None else event_name,
         held_screenshot=held,
         conditions=dict(event.conditions),
         gauge_conditions=dict(event.gauge_conditions),
-        hexparty_target_keys=dict(event.hexparty_target_keys),
-        hexparty_conditions=list(event.hexparty_conditions),
-        glance_strip_conditions=list(event.glance_strip_conditions),
     )
+    detach_extension_fields(cloned)
+    return cloned
 
 
 def rename_condition_references(
@@ -39,34 +45,18 @@ def rename_condition_references(
             event.conditions[new_name] = event.conditions.pop(old_name)
         if old_name in event.gauge_conditions:
             event.gauge_conditions[new_name] = event.gauge_conditions.pop(old_name)
-        if event.hexparty_conditions:
-            event.hexparty_conditions = [
-                replace(c, source=new_name) if c.source == old_name else c
-                for c in event.hexparty_conditions
-            ]
-        if event.hexparty_action is not None and event.hexparty_action.source == old_name:
-            event.hexparty_action = replace(event.hexparty_action, source=new_name)
-        if event.glance_strip_conditions:
-            event.glance_strip_conditions = [
-                replace(c, source=new_name) if c.source == old_name else c
-                for c in event.glance_strip_conditions
-            ]
+        map_extension_references(
+            event, lambda src: new_name if src == old_name else src
+        )
 
 
 def remove_condition_references(events: list[EventModel], removed_name: str) -> None:
     for event in events:
         event.conditions.pop(removed_name, None)
         event.gauge_conditions.pop(removed_name, None)
-        if event.hexparty_conditions:
-            event.hexparty_conditions = [
-                c for c in event.hexparty_conditions if c.source != removed_name
-            ]
-        if event.hexparty_action is not None and event.hexparty_action.source == removed_name:
-            event.hexparty_action = None
-        if event.glance_strip_conditions:
-            event.glance_strip_conditions = [
-                c for c in event.glance_strip_conditions if c.source != removed_name
-            ]
+        map_extension_references(
+            event, lambda src: None if src == removed_name else src
+        )
 
 
 def next_available_event_name(base_name: str, used_names: set[str]) -> str:
@@ -113,23 +103,7 @@ def rename_colliding_events(
                 renamed.get(name, name): cond
                 for name, cond in event.gauge_conditions.items()
             }
-            if event.hexparty_conditions:
-                event.hexparty_conditions = [
-                    replace(c, source=renamed.get(c.source, c.source))
-                    for c in event.hexparty_conditions
-                ]
-            if event.hexparty_action is not None:
-                event.hexparty_action = replace(
-                    event.hexparty_action,
-                    source=renamed.get(
-                        event.hexparty_action.source, event.hexparty_action.source
-                    ),
-                )
-            if event.glance_strip_conditions:
-                event.glance_strip_conditions = [
-                    replace(c, source=renamed.get(c.source, c.source))
-                    for c in event.glance_strip_conditions
-                ]
+            map_extension_references(event, lambda src: renamed.get(src, src))
     return renamed
 
 
@@ -143,16 +117,15 @@ def event_needs_attention(event: EventModel) -> bool:
     source of truth for the 'no key' badge and counts."""
     if not bool(event.execute_action) or event.wait_action:
         return False
-    if (
-        event.hexparty_action is not None
-        and event.hexparty_action.binding_mode == "unit_keys"
-    ):
-        return not bool(event.hexparty_action.unit_key_map())
+    for ext in SOURCE_EXTENSIONS:
+        missing = ext.missing_action_key(event)
+        if missing is not None:
+            return missing
     return not (event.key_to_enter or "").strip()
 
 
 def event_matches_query(event: EventModel, query: str) -> bool:
-    """Substring match over the fields visible in a row: name, key, group, HexParty keys."""
+    """Substring match over the fields visible in a row: name, key, group, extension keys."""
     needle = query.strip().casefold()
     if not needle:
         return True
@@ -160,10 +133,9 @@ def event_matches_query(event: EventModel, query: str) -> bool:
         event.event_name or "",
         event.key_to_enter or "",
         event.group_id or "",
-        *event.hexparty_target_keys.values(),
     ]
-    if event.hexparty_action is not None:
-        haystacks.extend(event.hexparty_action.unit_key_map().values())
+    for ext in SOURCE_EXTENSIONS:
+        haystacks.extend(ext.search_tokens(event))
     return any(needle in value.casefold() for value in haystacks)
 
 
@@ -298,26 +270,19 @@ def referenced_event_names(events: Iterable[EventModel]) -> set[str]:
     for event in events:
         names.update(event.conditions)
         names.update(event.gauge_conditions)
-        for cond in event.hexparty_conditions:
-            names.add(cond.source)
-        if event.hexparty_action is not None:
-            names.add(event.hexparty_action.source)
-        for cond in event.glance_strip_conditions:
-            names.add(cond.source)
+        names.update(extension_referenced_names(event))
     return names
 
 
 def events_using(events: Iterable[EventModel], name: str) -> list[EventModel]:
-    """`name`을 조건(켜짐·꺼짐·게이지·HexParty 조건)으로 쓰는 이벤트. 목록 표시 순서다."""
+    """`name`을 조건(켜짐·꺼짐·게이지·확장 조건)으로 쓰는 이벤트. 목록 표시 순서다."""
     ordered = [e for section in build_event_sections(events) for e in section.events]
     return [
         e
         for e in ordered
         if name in e.conditions
         or name in e.gauge_conditions
-        or any(c.source == name for c in e.hexparty_conditions)
-        or (e.hexparty_action is not None and e.hexparty_action.source == name)
-        or any(c.source == name for c in e.glance_strip_conditions)
+        or name in extension_referenced_names(e)
     ]
 
 
@@ -357,8 +322,7 @@ def apply_target_to_same_area(
         source.latest_position is None
         or source.clicked_position is None
         or source.is_gauge()
-        or source.is_hexparty()
-        or source.is_glance_strip()
+        or is_source_extension_event(source)
     ):
         return 0
     count = 0
@@ -366,8 +330,7 @@ def apply_target_to_same_area(
         if (
             event is source
             or event.is_gauge()
-            or event.is_hexparty()
-            or event.is_glance_strip()
+            or is_source_extension_event(event)
             or event.latest_position != source.latest_position
             or event.held_screenshot is None
         ):
@@ -424,15 +387,8 @@ EVENT_DIRTY_FIELD_NAMES: frozenset[str] = frozenset(
         "gauge_drop_window_ms",
         "gauge_drop_cells",
         "gauge_conditions",
-        "hexparty_end_position",
-        "hexparty_target_keys",
-        "hexparty_target_delay_ms",
-        "hexparty_conditions",
-        "hexparty_action",
-        "glance_strip_end_position",
-        "glance_strip_conditions",
     }
-)
+).union(*(ext.dirty_field_names for ext in SOURCE_EXTENSIONS))
 
 
 def _image_identity(img: object) -> tuple[object, ...] | None:
@@ -470,13 +426,7 @@ def event_fingerprint(evt: EventModel) -> tuple[object, ...]:
         int(evt.gauge_drop_window_ms),
         int(evt.gauge_drop_cells),
         tuple(sorted(dict(evt.gauge_conditions or {}).items())),
-        evt.hexparty_end_position,
-        tuple(sorted(dict(evt.hexparty_target_keys or {}).items())),
-        int(evt.hexparty_target_delay_ms),
-        tuple(evt.hexparty_conditions or ()),
-        evt.hexparty_action,
-        evt.glance_strip_end_position,
-        tuple(evt.glance_strip_conditions or ()),
+        *(ext.fingerprint_part(evt) for ext in SOURCE_EXTENSIONS),
     )
 
 
@@ -494,14 +444,13 @@ def profile_fingerprint(
 
 def snapshot_events(events: Iterable[EventModel]) -> list[EventModel]:
     """되돌리기용 얕은 복사. 이미지는 바꾸지 않고 교체만 하므로 공유한다."""
-    return [
-        replace(
+    copied: list[EventModel] = []
+    for event in events:
+        cloned = replace(
             event,
             conditions=dict(event.conditions),
             gauge_conditions=dict(event.gauge_conditions),
-            hexparty_target_keys=dict(event.hexparty_target_keys),
-            hexparty_conditions=list(event.hexparty_conditions),
-            glance_strip_conditions=list(event.glance_strip_conditions),
         )
-        for event in events
-    ]
+        detach_extension_fields(cloned)
+        copied.append(cloned)
+    return copied
