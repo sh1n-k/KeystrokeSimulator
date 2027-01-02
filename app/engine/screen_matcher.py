@@ -7,6 +7,7 @@ from typing import Any
 from loguru import logger
 
 from app.domain.gauge import CellState, classify_cell, gauge_value_from_states
+from app.domain.glance_strip import GlanceStripSnapshot, decode_glance_strip_grid
 from app.domain.hexparty import HexPartySnapshot, decode_hexparty_grid
 from app.engine.event_compiler import EventData
 from app.engine.image_frame import ImageFrame
@@ -109,3 +110,13 @@ def read_hexparty_frame(img: ImageFrame, evt: EventData) -> HexPartySnapshot:
     origin_x = evt["center_x"] - evt["rel_x"]
     origin_y = evt["center_y"] - evt["rel_y"]
     return decode_hexparty_grid(frame_rgb_sampler(img, origin_x, origin_y), tl, br)
+
+
+def read_glance_strip_frame(img: ImageFrame, evt: EventData) -> GlanceStripSnapshot:
+    tl = evt.get("gs_top_left")
+    br = evt.get("gs_bottom_right")
+    if tl is None or br is None:
+        return GlanceStripSnapshot(valid=False)
+    origin_x = evt["center_x"] - evt["rel_x"]
+    origin_y = evt["center_y"] - evt["rel_y"]
+    return decode_glance_strip_grid(frame_rgb_sampler(img, origin_x, origin_y), tl, br)

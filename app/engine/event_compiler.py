@@ -12,6 +12,10 @@ from typing import NotRequired, TypedDict
 from loguru import logger
 
 from app.domain.gauge import gauge_cell_points, gauge_start_position
+from app.domain.glance_strip import (
+    GlanceStripCondition,
+    glance_strip_capture_bounds,
+)
 from app.domain.hexparty import (
     HEXPARTY_UNITS,
     HexPartyAction,
@@ -77,6 +81,10 @@ class EventData(TypedDict):
     hp_selected_unit: NotRequired[str]
     target_key: NotRequired[str | None]
     target_delay_s: NotRequired[float]
+    # Glance KS 전용 스트립 소스 및 조건
+    gs_top_left: NotRequired[Position | None]
+    gs_bottom_right: NotRequired[Position | None]
+    gs_conds: NotRequired[list[GlanceStripCondition]]
 
 
 # 실행 창 표시용 게이지 값: (이벤트 이름, 칸 수 또는 None, 전체 칸 수)
@@ -205,6 +213,43 @@ def build_hexparty_event_data(e: EventModel, key_codes: dict[str, int]) -> Event
     }
 
 
+def build_glance_strip_event_data(e: EventModel) -> EventData:
+    top_left: Position | None = None
+    if e.latest_position is not None and e.clicked_position is not None:
+        top_left = (
+            e.latest_position[0] + e.clicked_position[0],
+            e.latest_position[1] + e.clicked_position[1],
+        )
+    bottom_right = e.glance_strip_end_position
+    if top_left is not None and bottom_right is not None:
+        left, top, width, height = glance_strip_capture_bounds(top_left, bottom_right)
+    else:
+        left, top, width, height = 0, 0, 1, 1
+    return {
+        "name": e.event_name or "Unknown",
+        "mode": "glance_strip",
+        "invert": False,
+        "key": None,
+        "center_x": left,
+        "center_y": top,
+        "dur": None,
+        "rand": None,
+        "exec": False,
+        "group": None,
+        "priority": e.priority,
+        "conds": {},
+        "gconds": {},
+        "runtime_toggle_member": False,
+        "wait": False,
+        "region_w": width,
+        "region_h": height,
+        "rel_x": 0,
+        "rel_y": 0,
+        "gs_top_left": top_left,
+        "gs_bottom_right": bottom_right,
+    }
+
+
 def _resolve_event_key(
     e: EventModel,
     key_codes: dict[str, int],
@@ -228,6 +273,10 @@ def compile_events(
     events_data: list[EventData] = []
     for e in raw_events:
         if not e.use_event or not e.has_processor_inputs():
+            continue
+
+        if e.is_glance_strip():
+            events_data.append(build_glance_strip_event_data(e))
             continue
 
         if e.is_hexparty():
@@ -256,6 +305,7 @@ def compile_events(
                     "hp_conds": list(e.hexparty_conditions),
                     "hp_action": e.hexparty_action,
                     "hp_unit_keys": hp_unit_keys,
+                    "gs_conds": list(e.glance_strip_conditions),
                     "runtime_toggle_member": bool(e.runtime_toggle_member),
                     "wait": bool(e.wait_action),
                     "region_w": 1,
@@ -300,6 +350,7 @@ def compile_events(
             "hp_conds": list(e.hexparty_conditions),
             "hp_action": e.hexparty_action,
             "hp_unit_keys": normalize_unit_keys(e, key_codes, warn_unsupported),
+            "gs_conds": list(e.glance_strip_conditions),
             "runtime_toggle_member": bool(e.runtime_toggle_member),
             "wait": bool(e.wait_action),
             "region_w": 1,
@@ -362,7 +413,7 @@ def compile_events(
 
 def build_capture_rect(evt: EventData) -> Rect:
     cx, cy = evt["center_x"], evt["center_y"]
-    if evt["mode"] in ("gauge", "hexparty"):
+    if evt["mode"] in ("gauge", "hexparty", "glance_strip"):
         return {
             "top": cy,
             "left": cx,
@@ -439,6 +490,10 @@ def build_capture_groups(
             continue
         if evt.get("mode") == "hexparty" and (
             evt.get("hp_top_left") is None or evt.get("hp_bottom_right") is None
+        ):
+            continue
+        if evt.get("mode") == "glance_strip" and (
+            evt.get("gs_top_left") is None or evt.get("gs_bottom_right") is None
         ):
             continue
         evt_rect_raw = build_capture_rect(evt)

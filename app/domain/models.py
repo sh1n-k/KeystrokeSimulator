@@ -3,6 +3,7 @@ from typing import TypeAlias
 
 from PIL import Image
 
+from app.domain.glance_strip import GlanceStripCondition
 from app.domain.hexparty import (
     HEXPARTY_DEFAULT_TARGET_DELAY_MS,
     HexPartyAction,
@@ -105,12 +106,18 @@ class EventModel:
     # 동작·파생 상태용 HexParty 조건 목록과 동적 대상 선택 설정
     hexparty_conditions: list[HexPartyCondition] = field(default_factory=lambda: [])
     hexparty_action: HexPartyAction | None = None
+    # Glance KS 전용 스트립(match_mode='glance_strip'): 20x6 격자 우하단 및 조건 목록
+    glance_strip_end_position: Position | None = None
+    glance_strip_conditions: list[GlanceStripCondition] = field(default_factory=lambda: [])
 
     def is_gauge(self) -> bool:
         return self.match_mode == "gauge"
 
     def is_hexparty(self) -> bool:
         return self.match_mode == "hexparty"
+
+    def is_glance_strip(self) -> bool:
+        return self.match_mode == "glance_strip"
 
     def gauge_colors_clash(self) -> bool:
         """빈 칸 색이 채움 색과 같으면 빈 칸이 모두 칠해진 칸으로 읽힌다."""
@@ -133,9 +140,11 @@ class EventModel:
                 or bool(self.gauge_conditions)
                 or bool(self.hexparty_conditions)
                 or self.hexparty_action is not None
+                or bool(self.glance_strip_conditions)
             )
             and not self.is_gauge()
             and not self.is_hexparty()
+            and not self.is_glance_strip()
             and self.latest_position is None
             and self.clicked_position is None
         )
@@ -151,7 +160,7 @@ class EventModel:
         processor 로드(`KeystrokeProcessor._init_event_data`), 작업 공간 배지
         (`event_issues`)가 함께 쓴다. 사용 여부(`use_event`)와 키 유무는 보지 않는다.
         """
-        if self.is_hexparty():
+        if self.is_hexparty() or self.is_glance_strip():
             return True
         if self.is_screenless_input():
             return True

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.domain.gauge import gauge_condition_text
+from app.domain.glance_strip import glance_strip_condition_text
 from app.domain.hexparty import (
     hexparty_action_text,
     hexparty_condition_text,
@@ -126,6 +127,7 @@ def condition_summary(
     parts.extend(hexparty_condition_text(cond) for cond in event.hexparty_conditions)
     if event.hexparty_action is not None:
         parts.append(hexparty_action_text(event.hexparty_action))
+    parts.extend(glance_strip_condition_text(cond) for cond in event.glance_strip_conditions)
     text = " · ".join(parts)
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -188,6 +190,9 @@ def usage_text(user: EventModel, name: str) -> str:
             details.append(hexparty_condition_text(cond))
     if user.hexparty_action is not None and user.hexparty_action.source == name:
         details.append(hexparty_action_text(user.hexparty_action))
+    for cond in user.glance_strip_conditions:
+        if cond.source == name:
+            details.append(glance_strip_condition_text(cond))
     detail = " · ".join(d for d in details if d)
     return f"{label} ({detail})" if detail else label
 
@@ -195,6 +200,12 @@ def usage_text(user: EventModel, name: str) -> str:
 def row_detail(
     event: EventModel, order: Mapping[str, int] | None = None
 ) -> str:
+    if event.is_glance_strip():
+        if event.latest_position is not None and event.clicked_position is not None:
+            x = event.latest_position[0] + event.clicked_position[0]
+            y = event.latest_position[1] + event.clicked_position[1]
+            return f"Glance Strip ({x}, {y})"
+        return txt("Glance Strip (auto)", "Glance 스트립 (자동 탐색)")
     if event.is_hexparty():
         if event.latest_position is not None and event.clicked_position is not None:
             x = event.latest_position[0] + event.clicked_position[0]
@@ -220,13 +231,20 @@ def row_badges(
         badges.append(txt("off", "꺼짐"))
     if event_needs_attention(event):
         badges.append(txt("no key", "키 없음"))
+    if event.is_glance_strip():
+        badges.append("Glance")
     if event.is_hexparty():
         badges.append("HexParty")
     if event.is_gauge():
         badges.append(txt("gauge", "게이지"))
     if event.is_derived_state():
         badges.append(txt("derived", "파생"))
-    elif not event.execute_action and not event.is_hexparty() and not event_has_screen(event):
+    elif (
+        not event.execute_action
+        and not event.is_hexparty()
+        and not event.is_glance_strip()
+        and not event_has_screen(event)
+    ):
         badges.append(txt("no screen", "화면 없음"))
     if (
         event.execute_action
@@ -235,6 +253,7 @@ def row_badges(
         and not event.gauge_conditions
         and not event.hexparty_conditions
         and event.hexparty_action is None
+        and not event.glance_strip_conditions
     ):
         badges.append(txt("no trigger", "조건·화면 없음"))
     if event.execute_action and referenced:

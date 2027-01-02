@@ -235,10 +235,12 @@ class ScreenSectionWidget(QWidget):
             return
         is_gauge = event.is_gauge()
         is_hexparty = event.is_hexparty()
-        is_special = is_gauge or is_hexparty
+        is_gs = event.is_glance_strip()
+        is_addon_source = is_hexparty or is_gs
+        is_special = is_gauge or is_addon_source
         self._syncing = True
         try:
-            self.screen_box.setVisible(not is_hexparty)
+            self.screen_box.setVisible(not is_addon_source)
             self.lbl_screen_section.setText(
                 txt("First cell", "첫 칸") if is_gauge else txt("Screen", "화면")
             )
@@ -247,7 +249,7 @@ class ScreenSectionWidget(QWidget):
                 if is_gauge
                 else txt("Capture…", "캡처…")
             )
-            if not is_hexparty:
+            if not is_addon_source:
                 self._refresh_screen(event)
             self._refresh_advanced(event)
             self.advanced_box.setVisible(not is_special)

@@ -10,6 +10,10 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from app.domain.gauge import gauge_condition_matches
+from app.domain.glance_strip import (
+    GlanceStripSnapshot,
+    glance_strip_condition_matches,
+)
 from app.domain.hexparty import (
     HEXPARTY_UNITS,
     HexPartySnapshot,
@@ -52,6 +56,17 @@ def hexparty_conditions_match(
     return True
 
 
+def glance_strip_conditions_match(
+    evt: EventData,
+    glance_strip_snapshots: Mapping[str, GlanceStripSnapshot],
+) -> bool:
+    for cond in evt.get("gs_conds") or ():
+        snap = glance_strip_snapshots.get(cond.source)
+        if not glance_strip_condition_matches(cond, snap):
+            return False
+    return True
+
+
 def _unmapped_hexparty_units(
     evt: EventData, sources_by_name: Mapping[str, EventData]
 ) -> frozenset[str]:
@@ -81,6 +96,7 @@ def _resolve_effective_states_impl(
     hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
     | None = None,
     hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
+    glance_strip_snapshots: Mapping[str, GlanceStripSnapshot] | None = None,
     now: float = 0.0,
     selected_units_out: dict[str, str] | None = None,
 ) -> dict[str, bool]:
@@ -93,6 +109,7 @@ def _resolve_effective_states_impl(
     hp_snaps = hexparty_snapshots or {}
     hp_hists = hexparty_histories or {}
     hp_unit_cool = hexparty_unit_cooling or {}
+    gs_snaps = glance_strip_snapshots or {}
 
     def resolve(name: str) -> bool:
         if name in resolved:
@@ -116,7 +133,11 @@ def _resolve_effective_states_impl(
         visiting.add(name)
         for cond_name, expected in evt["conds"].items():
             cond_evt = events_by_name.get(cond_name)
-            if cond_evt is not None and cond_evt.get("mode") in ("gauge", "hexparty"):
+            if cond_evt is not None and cond_evt.get("mode") in (
+                "gauge",
+                "hexparty",
+                "glance_strip",
+            ):
                 # 게이지·HexParty는 전용 조건으로만 판정한다. bool 조건으로 걸리면
                 # '읽힘 여부'가 되어 !게이지가 못 읽을 때 참이 되므로 거짓으로 둔다.
                 visiting.discard(name)
@@ -137,6 +158,9 @@ def _resolve_effective_states_impl(
             resolved[name] = False
             return False
         if not hexparty_conditions_match(evt, hp_snaps, hp_hists, now):
+            resolved[name] = False
+            return False
+        if not glance_strip_conditions_match(evt, gs_snaps):
             resolved[name] = False
             return False
         hp_action = evt.get("hp_action")
@@ -177,6 +201,7 @@ def resolve_effective_states(
     hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
     | None = None,
     hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
+    glance_strip_snapshots: Mapping[str, GlanceStripSnapshot] | None = None,
     now: float = 0.0,
 ) -> dict[str, bool]:
     """
@@ -196,6 +221,7 @@ def resolve_effective_states(
         hexparty_snapshots=hexparty_snapshots,
         hexparty_histories=hexparty_histories,
         hexparty_unit_cooling=hexparty_unit_cooling,
+        glance_strip_snapshots=glance_strip_snapshots,
         now=now,
     )
 
@@ -251,6 +277,7 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
     hp_cond_sig = tuple(evt.get("hp_conds") or ())
     hp_action_sig = evt.get("hp_action")
     hp_unit_keys_sig = tuple(sorted((evt.get("hp_unit_keys") or {}).items()))
+    gs_cond_sig = tuple(evt.get("gs_conds") or ())
 
     return (
         evt.get("center_x"),
@@ -269,6 +296,7 @@ def event_execution_signature(evt: EventData) -> tuple[object, ...]:
         hp_cond_sig,
         hp_action_sig,
         hp_unit_keys_sig,
+        gs_cond_sig,
     )
 
 
@@ -343,6 +371,7 @@ def decide_cycle(
     hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
     | None = None,
     hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
+    glance_strip_snapshots: Mapping[str, GlanceStripSnapshot] | None = None,
     now: float = 0.0,
 ) -> tuple[dict[str, bool], list[EventData]]:
     """한 사이클의 (유효 상태, 키를 실행할 동작).
@@ -359,6 +388,7 @@ def decide_cycle(
     hp_snaps = hexparty_snapshots or {}
     hp_hists = hexparty_histories or {}
     hp_unit_cool = hexparty_unit_cooling or {}
+    gs_snaps = glance_strip_snapshots or {}
     selected_units: dict[str, str] = {}
     states = _resolve_effective_states_impl(
         events,
@@ -370,6 +400,7 @@ def decide_cycle(
         hexparty_snapshots=hp_snaps,
         hexparty_histories=hp_hists,
         hexparty_unit_cooling=hp_unit_cool,
+        glance_strip_snapshots=gs_snaps,
         now=now,
         selected_units_out=selected_units,
     )

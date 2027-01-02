@@ -66,6 +66,11 @@ def namespace_event(
             if key
             else None
         )
+    cloned.glance_strip_conditions = [
+        replace(cond, source=namespaced_token(profile_name, key))
+        for cond in (event.glance_strip_conditions or [])
+        if (key := normalized_event_name(cond.source))
+    ]
     if not keep_runtime_toggle_member:
         # Stale members on toggle-disabled profiles must not join the session toggle.
         cloned.runtime_toggle_member = False

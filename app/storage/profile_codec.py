@@ -16,6 +16,12 @@ from app.domain.gauge import (
     GAUGE_DROP_WINDOW_MIN_MS,
     gauge_condition_valid,
 )
+from app.domain.glance_strip import (
+    GLANCE_STRIP_NUMERIC_FIELDS,
+    GlanceStripCondOp,
+    GlanceStripCondition,
+    glance_strip_condition_valid,
+)
 from app.domain.hexparty import (
     HEXPARTY_DEFAULT_TARGET_DELAY_MS,
     HEXPARTY_DELTA_WINDOW_MAX_MS,
@@ -83,6 +89,8 @@ _EVENT_KEYS = frozenset(
         "hexparty_target_delay_ms",
         "hexparty_conditions",
         "hexparty_action",
+        "glance_strip_end_position",
+        "glance_strip_conditions",
     }
 )
 _HELD_SCREENSHOT_KEYS = frozenset({"format", "data_b64"})
@@ -394,6 +402,61 @@ def _to_hexparty_action(v: object) -> HexPartyAction | None:
     )
 
 
+def _to_glance_strip_conditions(v: object) -> list[GlanceStripCondition]:
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise ValueError("glance_strip_conditions must be a list")
+    out: list[GlanceStripCondition] = []
+    for idx, item in enumerate(cast(list[object], v)):
+        raw = as_object_dict(item)
+        if raw is None:
+            raise ValueError(f"glance_strip condition #{idx} must be an object")
+        source = str(raw.get("source") or "").strip()
+        field_key = str(raw.get("field") or "moving").strip()
+        op_raw = str(raw.get("op") or "eq")
+        op: GlanceStripCondOp = "ne" if op_raw == "ne" else "eq"
+        value = str(raw.get("value") or "")
+        min_val_raw = raw.get("min_val")
+        max_val_raw = raw.get("max_val")
+        min_val: int | None = None
+        max_val: int | None = None
+        if field_key in GLANCE_STRIP_NUMERIC_FIELDS:
+            lo_b, hi_b = GLANCE_STRIP_NUMERIC_FIELDS[field_key]
+            if min_val_raw is not None:
+                min_val = _clamped_int(min_val_raw, lo_b, lo_b, hi_b)
+            if max_val_raw is not None:
+                max_val = _clamped_int(max_val_raw, hi_b, lo_b, hi_b)
+        cond = GlanceStripCondition(
+            source=source,
+            field=field_key,
+            op=op,
+            value=value,
+            min_val=min_val,
+            max_val=max_val,
+        )
+        if not glance_strip_condition_valid(cond):
+            raise ValueError(f"glance_strip condition #{idx} is invalid")
+        out.append(cond)
+    return out
+
+
+def _glance_strip_conditions_to_list(
+    conditions: Sequence[GlanceStripCondition],
+) -> list[dict[str, object]]:
+    return [
+        {
+            "source": c.source,
+            "field": c.field,
+            "op": c.op,
+            "value": c.value,
+            "min_val": c.min_val,
+            "max_val": c.max_val,
+        }
+        for c in conditions
+    ]
+
+
 def _hexparty_action_to_dict(action: HexPartyAction | None) -> dict[str, object] | None:
     if action is None:
         return None
@@ -508,6 +571,10 @@ def event_to_dict(evt: EventModel) -> dict[str, object]:
             evt.hexparty_conditions or ()
         ),
         "hexparty_action": _hexparty_action_to_dict(evt.hexparty_action),
+        "glance_strip_end_position": list(evt.glance_strip_end_position or []) or None,
+        "glance_strip_conditions": _glance_strip_conditions_to_list(
+            evt.glance_strip_conditions or ()
+        ),
     }
 
 
@@ -576,6 +643,10 @@ def event_from_dict(d: Mapping[str, object]) -> EventModel:
         ),
         hexparty_conditions=_to_hexparty_conditions(d.get("hexparty_conditions")),
         hexparty_action=_to_hexparty_action(d.get("hexparty_action")),
+        glance_strip_end_position=_to_xy(d.get("glance_strip_end_position")),
+        glance_strip_conditions=_to_glance_strip_conditions(
+            d.get("glance_strip_conditions")
+        ),
     )
 
 

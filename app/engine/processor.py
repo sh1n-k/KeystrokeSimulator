@@ -12,6 +12,10 @@ from typing import Protocol
 from loguru import logger
 
 from app.domain.gauge import drop_detected
+from app.domain.glance_strip import (
+    GlanceStripSnapshot,
+    glance_strip_capture_bounds,
+)
 from app.domain.hexparty import HEXPARTY_DELTA_WINDOW_MAX_MS, HexPartySnapshot
 from app.domain.models import EventModel, ModificationKeys, UserSettings
 from app.engine.cycle_decision import decide_cycle, event_execution_signature
@@ -31,6 +35,10 @@ from app.engine.event_compiler import (
     cooldown_seconds,
     normalize_unit_keys,
 )
+from app.engine.glance_strip_probe import (
+    locate_glance_strip_on_screen,
+    probe_glance_strip_at,
+)
 from app.engine.hexparty_probe import locate_hexparty_on_screen, probe_hexparty_at
 from app.engine.image_frame import ImageFrame
 from app.engine.modification_keys import ModificationKeyHandler
@@ -47,6 +55,7 @@ from app.engine.screen_matcher import (
     check_event_match,
     extract_roi,
     read_gauge_frame,
+    read_glance_strip_frame,
     read_hexparty_frame,
 )
 from app.platform.key_injector import KeySimulator
@@ -134,6 +143,7 @@ class KeystrokeProcessor:
         self._hp_unit_cooldown_until: dict[tuple[str, str], float] = {}
         self._init_gauge_state()
         self._init_hexparty_state()
+        self._init_glance_strip_state()
 
         self.mod_handler = ModificationKeyHandler(
             self.key_codes,
@@ -364,6 +374,68 @@ class KeystrokeProcessor:
     def _read_hexparty(self, img: ImageFrame, evt: EventData) -> HexPartySnapshot:
         return read_hexparty_frame(img, evt)
 
+    def _init_glance_strip_state(self) -> None:
+        self.glance_strip_snapshots: dict[str, GlanceStripSnapshot] = {}
+        self._glance_strip_pending: dict[str, GlanceStripSnapshot] = {}
+
+    def _ensure_glance_strip_located(self) -> None:
+        """실행 시작 시 Glance 스트립 좌표가 없거나 마커가 맞지 않으면 1회 자동 탐색."""
+        if self._should_stop():
+            return
+        gs_events = [
+            evt for evt in self.event_data_list if evt.get("mode") == "glance_strip"
+        ]
+        if not gs_events:
+            return
+        bounds = MonitorUtils.get_primary_size()
+        changed = False
+        cached_locate: tuple[tuple[int, int], tuple[int, int]] | None = None
+        locate_attempted = False
+        for evt in gs_events:
+            if self._should_stop():
+                return
+            tl = evt.get("gs_top_left")
+            br = evt.get("gs_bottom_right")
+            if tl is not None and br is not None:
+                check = probe_glance_strip_at(tl, br, bounds, timeout_s=0.6)
+                if check.ok:
+                    continue
+            if self._should_stop():
+                return
+            if not locate_attempted:
+                locate_attempted = True
+                res = locate_glance_strip_on_screen(bounds, timeout_s=1.0)
+                if res.ok and res.top_left is not None and res.bottom_right is not None:
+                    cached_locate = (res.top_left, res.bottom_right)
+            if cached_locate is not None:
+                new_tl, new_br = cached_locate
+                left, top, width, height = glance_strip_capture_bounds(new_tl, new_br)
+                evt["gs_top_left"] = new_tl
+                evt["gs_bottom_right"] = new_br
+                evt["center_x"] = left
+                evt["center_y"] = top
+                evt["region_w"] = width
+                evt["region_h"] = height
+                changed = True
+                logger.info(
+                    f"Glance Strip '{evt['name']}' auto-located at {new_tl}..{new_br}"
+                )
+            else:
+                logger.warning(
+                    f"Glance Strip '{evt['name']}' sync marker not found at start"
+                )
+        if changed:
+            self.main_capture_groups = self._build_capture_groups(self.event_data_list)
+
+    def _commit_glance_strip_readings(self) -> None:
+        if not hasattr(self, "_glance_strip_pending"):
+            return
+        pending, self._glance_strip_pending = self._glance_strip_pending, {}
+        if not pending:
+            return
+        for name, snap in pending.items():
+            self.glance_strip_snapshots[name] = snap
+
     def _commit_hexparty_readings(self, now: float) -> None:
         if not hasattr(self, "_hexparty_pending"):
             return
@@ -444,6 +516,7 @@ class KeystrokeProcessor:
         last_proc_check_time = 0.0
         proc_check_interval = 0.3
         self._ensure_hexparty_located()
+        self._ensure_glance_strip_located()
         backend = open_screen_backend(self.main_capture_groups)
         self._screen_backend = backend
         mod_errors = RepeatedErrorLog("Modifier key handling failed")
@@ -575,11 +648,13 @@ class KeystrokeProcessor:
         local_match_states: dict[str, bool] = {}
         self._gauge_pending = {}
         self._hexparty_pending = {}
+        self._glance_strip_pending = {}
         frames = backend.grab(self.main_capture_groups)
         for group, img in zip(self.main_capture_groups, frames, strict=True):
             if img is None:
                 self._gauge_pending = {}
                 self._hexparty_pending = {}
+                self._glance_strip_pending = {}
                 return None
             local_match_states.update(
                 self._evaluate_capture_group(img, group["events"])
@@ -601,6 +676,11 @@ class KeystrokeProcessor:
                 self._hexparty_pending[evt["name"]] = snap
                 local_match_states[evt["name"]] = snap.valid
                 continue
+            if evt.get("mode") == "glance_strip":
+                gs_snap = read_glance_strip_frame(img, evt)
+                self._glance_strip_pending[evt["name"]] = gs_snap
+                local_match_states[evt["name"]] = gs_snap.valid
+                continue
             local_match_states[evt["name"]] = self._check_match(img, evt)
         return local_match_states
 
@@ -610,6 +690,7 @@ class KeystrokeProcessor:
         now = time.monotonic()
         self._commit_gauge_readings(now)
         self._commit_hexparty_readings(now)
+        self._commit_glance_strip_readings()
         base_states, runtime_toggle_active = self._state_snapshot()
         cooling = {
             name for name, until in self._cooldown_until.items() if until > now
@@ -632,6 +713,7 @@ class KeystrokeProcessor:
             hexparty_snapshots=getattr(self, "hexparty_snapshots", {}),
             hexparty_histories=getattr(self, "_hexparty_history", {}),
             hexparty_unit_cooling=hp_unit_cooling,
+            glance_strip_snapshots=getattr(self, "glance_strip_snapshots", {}),
             now=now,
         )
 

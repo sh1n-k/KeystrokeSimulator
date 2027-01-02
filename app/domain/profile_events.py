@@ -27,6 +27,7 @@ def clone_event(
         gauge_conditions=dict(event.gauge_conditions),
         hexparty_target_keys=dict(event.hexparty_target_keys),
         hexparty_conditions=list(event.hexparty_conditions),
+        glance_strip_conditions=list(event.glance_strip_conditions),
     )
 
 
@@ -45,6 +46,11 @@ def rename_condition_references(
             ]
         if event.hexparty_action is not None and event.hexparty_action.source == old_name:
             event.hexparty_action = replace(event.hexparty_action, source=new_name)
+        if event.glance_strip_conditions:
+            event.glance_strip_conditions = [
+                replace(c, source=new_name) if c.source == old_name else c
+                for c in event.glance_strip_conditions
+            ]
 
 
 def remove_condition_references(events: list[EventModel], removed_name: str) -> None:
@@ -57,6 +63,10 @@ def remove_condition_references(events: list[EventModel], removed_name: str) -> 
             ]
         if event.hexparty_action is not None and event.hexparty_action.source == removed_name:
             event.hexparty_action = None
+        if event.glance_strip_conditions:
+            event.glance_strip_conditions = [
+                c for c in event.glance_strip_conditions if c.source != removed_name
+            ]
 
 
 def next_available_event_name(base_name: str, used_names: set[str]) -> str:
@@ -115,6 +125,11 @@ def rename_colliding_events(
                         event.hexparty_action.source, event.hexparty_action.source
                     ),
                 )
+            if event.glance_strip_conditions:
+                event.glance_strip_conditions = [
+                    replace(c, source=renamed.get(c.source, c.source))
+                    for c in event.glance_strip_conditions
+                ]
     return renamed
 
 
@@ -287,6 +302,8 @@ def referenced_event_names(events: Iterable[EventModel]) -> set[str]:
             names.add(cond.source)
         if event.hexparty_action is not None:
             names.add(event.hexparty_action.source)
+        for cond in event.glance_strip_conditions:
+            names.add(cond.source)
     return names
 
 
@@ -300,6 +317,7 @@ def events_using(events: Iterable[EventModel], name: str) -> list[EventModel]:
         or name in e.gauge_conditions
         or any(c.source == name for c in e.hexparty_conditions)
         or (e.hexparty_action is not None and e.hexparty_action.source == name)
+        or any(c.source == name for c in e.glance_strip_conditions)
     ]
 
 
@@ -340,6 +358,7 @@ def apply_target_to_same_area(
         or source.clicked_position is None
         or source.is_gauge()
         or source.is_hexparty()
+        or source.is_glance_strip()
     ):
         return 0
     count = 0
@@ -348,6 +367,7 @@ def apply_target_to_same_area(
             event is source
             or event.is_gauge()
             or event.is_hexparty()
+            or event.is_glance_strip()
             or event.latest_position != source.latest_position
             or event.held_screenshot is None
         ):
@@ -409,6 +429,8 @@ EVENT_DIRTY_FIELD_NAMES: frozenset[str] = frozenset(
         "hexparty_target_delay_ms",
         "hexparty_conditions",
         "hexparty_action",
+        "glance_strip_end_position",
+        "glance_strip_conditions",
     }
 )
 
@@ -453,6 +475,8 @@ def event_fingerprint(evt: EventModel) -> tuple[object, ...]:
         int(evt.hexparty_target_delay_ms),
         tuple(evt.hexparty_conditions or ()),
         evt.hexparty_action,
+        evt.glance_strip_end_position,
+        tuple(evt.glance_strip_conditions or ()),
     )
 
 
@@ -477,6 +501,7 @@ def snapshot_events(events: Iterable[EventModel]) -> list[EventModel]:
             gauge_conditions=dict(event.gauge_conditions),
             hexparty_target_keys=dict(event.hexparty_target_keys),
             hexparty_conditions=list(event.hexparty_conditions),
+            glance_strip_conditions=list(event.glance_strip_conditions),
         )
         for event in events
     ]

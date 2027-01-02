@@ -52,6 +52,7 @@ from app.ui.workspace_detail_base import (
 )
 from app.ui.workspace_detail_bulk import BulkSectionWidget
 from app.ui.workspace_detail_gauge import GaugeSectionWidget
+from app.ui.workspace_detail_glance_strip import GlanceStripSectionWidget
 from app.ui.workspace_detail_hexparty import HexPartySectionWidget
 from app.ui.workspace_detail_screen import ScreenSectionWidget
 from app.utils.i18n import txt
@@ -266,13 +267,20 @@ class EventDetailPanel(QScrollArea):
             running_getter=self.running_getter,
             parent=parent,
         )
+        self.glance_strip_section = GlanceStripSectionWidget(
+            self.model,
+            running_getter=self.running_getter,
+            parent=parent,
+        )
         # 섹션 위젯 컨트롤러 자체는 숨기고 컨테이너만 정확한 순서로 배치한다.
         self.screen_section.hide()
         self.gauge_section.hide()
         self.hexparty_section.hide()
+        self.glance_strip_section.hide()
 
         box.addWidget(self.gauge_section.gauge_cond_box)
         box.addWidget(self.hexparty_section.hexparty_fold_box)
+        box.addWidget(self.glance_strip_section.cond_box)
 
         # --- used by ---
         self.usage_box = QWidget(parent)
@@ -301,6 +309,7 @@ class EventDetailPanel(QScrollArea):
         box.addWidget(self.screen_section.screen_box)
         box.addWidget(self.gauge_section.gauge_box)
         box.addWidget(self.hexparty_section.hexparty_box)
+        box.addWidget(self.glance_strip_section.source_box)
         box.addWidget(self.screen_section.advanced_box)
 
         self.lbl_issues = QLabel(parent)
@@ -371,12 +380,15 @@ class EventDetailPanel(QScrollArea):
             is_rule = bool(event.execute_action)
             is_gauge = event.is_gauge()
             is_hexparty = event.is_hexparty()
-            is_special_state = is_gauge or is_hexparty
+            is_gs = event.is_glance_strip()
+            is_special_state = is_gauge or is_hexparty or is_gs
             self.lbl_title.setText(event.event_name or txt("(unnamed)", "(이름 없음)"))
             for button in (self.radio_signal, self.radio_rule):
                 button.setVisible(not is_special_state)
             self.lbl_kind_gauge.setText(
-                "HexParty (" + txt("state", "상태") + ")"
+                "Glance Strip (" + txt("state", "상태") + ")"
+                if is_gs
+                else "HexParty (" + txt("state", "상태") + ")"
                 if is_hexparty
                 else txt("Gauge (state)", "게이지 (상태)")
             )
@@ -412,6 +424,7 @@ class EventDetailPanel(QScrollArea):
             self._refresh_conditions()
             self.gauge_section.refresh(event)
             self.hexparty_section.refresh(event)
+            self.glance_strip_section.refresh(event)
             self._refresh_usages()
             self.screen_section.refresh(event)
             issues = event_issues(event)

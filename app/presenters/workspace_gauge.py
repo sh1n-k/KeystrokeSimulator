@@ -220,7 +220,7 @@ class WorkspaceGauge(WorkspaceState):
         return rows
 
     def gauge_condition_candidates(self, event: EventModel) -> list[EventModel]:
-        if event.is_gauge() or event.is_hexparty():
+        if event.is_gauge() or event.is_hexparty() or event.is_glance_strip():
             return []
         gauges = [
             e
@@ -236,6 +236,7 @@ class WorkspaceGauge(WorkspaceState):
             gauge is None
             or event.is_gauge()
             or event.is_hexparty()
+            or event.is_glance_strip()
             or name in event.gauge_conditions
         ):
             return

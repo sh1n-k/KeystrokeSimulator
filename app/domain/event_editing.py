@@ -13,7 +13,7 @@ from app.utils.i18n import txt
 def event_issues(event: EventModel) -> list[str]:
     """실행되지 않는 이유. 비어 있으면 실행할 수 있다."""
     issues: list[str] = []
-    if event.is_hexparty():
+    if event.is_hexparty() or event.is_glance_strip():
         return issues
     if event.is_gauge():
         return gauge_issues(event)
@@ -22,6 +22,7 @@ def event_issues(event: EventModel) -> list[str]:
         or event.gauge_conditions
         or event.hexparty_conditions
         or event.hexparty_action is not None
+        or event.glance_strip_conditions
     )
     if event.execute_action:
         if not event.wait_action:

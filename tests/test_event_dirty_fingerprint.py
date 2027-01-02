@@ -3,6 +3,7 @@ import unittest
 
 from PIL import Image
 
+from app.domain.glance_strip import GlanceStripCondition
 from app.domain.hexparty import HexPartyAction, HexPartyCondition
 from app.domain.models import EventModel, GaugeCondition
 from app.domain.profile_events import EVENT_DIRTY_FIELD_NAMES, event_fingerprint
@@ -73,6 +74,12 @@ def _mutated_event(field_name: str) -> EventModel:
         evt.hexparty_conditions = [HexPartyCondition(source="HP", max_pct=70)]
     elif field_name == "hexparty_action":
         evt.hexparty_action = HexPartyAction(source="HP", max_pct=70)
+    elif field_name == "glance_strip_end_position":
+        evt.glance_strip_end_position = (98, 42)
+    elif field_name == "glance_strip_conditions":
+        evt.glance_strip_conditions = [
+            GlanceStripCondition(source="GS", field="moving", op="eq", value="moving")
+        ]
     else:
         raise AssertionError(f"No mutation defined for field {field_name!r}")
     return evt

@@ -724,6 +724,21 @@ class WorkspaceWindow(QMainWindow):
 
     def _open_addons_menu(self) -> None:
         menu = QMenu(self)
+        existing_gs = next(
+            (e for e in self.model.profile.event_list if e.is_glance_strip()), None
+        )
+        if existing_gs is not None:
+            gs_name = existing_gs.event_name or "Glance Strip"
+            act_go_gs = menu.addAction(
+                txt("Go to Glance Strip ({name})", "Glance 스트립으로 이동 ({name})", name=gs_name)
+            )
+            act_go_gs.triggered.connect(lambda: self._open_event(existing_gs))
+        else:
+            act_add_gs = menu.addAction(
+                txt("Add Glance KS data strip", "Glance KS 데이터 스트립 추가")
+            )
+            act_add_gs.triggered.connect(self.add_glance_strip)
+
         act_glance = menu.addAction(
             txt("Import from Glance… (/gl sync)", "Glance에서 가져오기… (/gl sync)")
         )
@@ -751,6 +766,9 @@ class WorkspaceWindow(QMainWindow):
             act_add_hp.triggered.connect(self.add_hexparty)
 
         menu.exec(self.btn_addons.mapToGlobal(QPoint(0, self.btn_addons.height())))
+
+    def add_glance_strip(self) -> None:
+        self.model.add_glance_strip()
 
     def add_hexparty(self) -> None:
         self.model.add_hexparty()

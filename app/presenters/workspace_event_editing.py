@@ -58,6 +58,7 @@ class WorkspaceEventEditing(WorkspaceState):
         if (
             event.is_gauge()
             or event.is_hexparty()
+            or event.is_glance_strip()
             or bool(event.execute_action) == is_rule
         ):
             # 게이지·HexParty는 상태 전용이다.
@@ -98,7 +99,12 @@ class WorkspaceEventEditing(WorkspaceState):
         self._event_changed()
 
     def set_event_toggle_member(self, event: EventModel, value: bool) -> None:
-        value = value and not event.is_gauge() and not event.is_hexparty()
+        value = (
+            value
+            and not event.is_gauge()
+            and not event.is_hexparty()
+            and not event.is_glance_strip()
+        )
         if bool(event.runtime_toggle_member) == value:
             return
         event.runtime_toggle_member = value
@@ -116,8 +122,12 @@ class WorkspaceEventEditing(WorkspaceState):
         if name not in event.conditions and (
             event.is_gauge()
             or event.is_hexparty()
+            or event.is_glance_strip()
             or self._gauge_named(name) is not None
-            or any(e.is_hexparty() and e.event_name == name for e in self.profile.event_list)
+            or any(
+                (e.is_hexparty() or e.is_glance_strip()) and e.event_name == name
+                for e in self.profile.event_list
+            )
         ):
             # 게이지·HexParty는 bool 조건 대상이 아니고, bool 조건을 넣지 않는다.
             return
@@ -153,8 +163,10 @@ class WorkspaceEventEditing(WorkspaceState):
             if (
                 event.is_gauge()
                 or event.is_hexparty()
+                or event.is_glance_strip()
                 or self._gauge_named(name) is not None
                 or self._hexparty_named(name) is not None
+                or self._glance_strip_named(name) is not None
                 or event.event_name == name
                 or condition_cycle_if_added(self.profile.event_list, event, name)
             ):
@@ -216,7 +228,7 @@ class WorkspaceEventEditing(WorkspaceState):
     ) -> list[tuple[EventModel, list[str] | None]]:
         """추가할 수 있는 조건 후보와, 순환이 생기면 그 경로. 상태가 먼저다."""
         events = self.profile.event_list
-        if target.is_gauge() or target.is_hexparty():
+        if target.is_gauge() or target.is_hexparty() or target.is_glance_strip():
             return []
         candidates = [
             e
@@ -225,6 +237,7 @@ class WorkspaceEventEditing(WorkspaceState):
             and e.event_name
             and not e.is_gauge()
             and not e.is_hexparty()
+            and not e.is_glance_strip()
             and e.event_name not in target.conditions
         ]
         candidates.sort(
@@ -260,7 +273,12 @@ class WorkspaceEventEditing(WorkspaceState):
         self._event_changed()
 
     def set_match_mode(self, event: EventModel, mode: str) -> None:
-        if event.is_gauge() or event.is_hexparty() or mode == (event.match_mode or "pixel"):
+        if (
+            event.is_gauge()
+            or event.is_hexparty()
+            or event.is_glance_strip()
+            or mode == (event.match_mode or "pixel")
+        ):
             return
         event.match_mode = mode
         if mode == "region":

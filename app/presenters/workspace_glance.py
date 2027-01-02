@@ -64,6 +64,7 @@ class WorkspaceGlance(WorkspaceState):
             if not e.execute_action
             and not e.is_gauge()
             and not e.is_hexparty()
+            and not e.is_glance_strip()
             and (e.event_name or "").strip()
         ]
 
@@ -73,6 +74,7 @@ class WorkspaceGlance(WorkspaceState):
                 not e.execute_action
                 and not e.is_gauge()
                 and not e.is_hexparty()
+                and not e.is_glance_strip()
                 and e.event_name == name
             ):
                 return e
@@ -105,6 +107,7 @@ class WorkspaceGlance(WorkspaceState):
                 event.execute_action
                 or event.is_gauge()
                 or event.is_hexparty()
+                or event.is_glance_strip()
                 or not event.event_name
             ):
                 continue

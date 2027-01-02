@@ -219,6 +219,16 @@ class WorkspaceState:
             None,
         )
 
+    def _glance_strip_named(self, name: str) -> EventModel | None:
+        return next(
+            (
+                e
+                for e in self.profile.event_list
+                if e.is_glance_strip() and e.event_name == name
+            ),
+            None,
+        )
+
     # ── saving ─────────────────────────────────────────────────────────
 
     def _cancel_timer(self) -> None:

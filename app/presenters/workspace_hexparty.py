@@ -158,6 +158,7 @@ class WorkspaceHexParty(WorkspaceState):
             not self._owns(event)
             or event.is_gauge()
             or event.is_hexparty()
+            or event.is_glance_strip()
             or not hexparty_condition_valid(condition)
         ):
             return False
