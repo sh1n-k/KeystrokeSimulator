@@ -16,10 +16,16 @@ from typing import Literal, NotRequired, Protocol, TypedDict, cast
 from loguru import logger
 
 from app.domain.gauge import gauge_value_text
+from app.domain.glance_strip import glance_strip_snapshot_summary
 from app.domain.hexparty import HEXPARTY_UNITS, hexparty_unit_summary
 from app.domain.models import EventModel
 from app.domain.run_composition import NAMESPACE_SEP
-from app.engine.processor import GaugeReading, HexPartyReading
+from app.engine.processor import (
+    EventTrace,
+    GaugeReading,
+    GlanceStripReading,
+    HexPartyReading,
+)
 from app.utils.i18n import txt
 from app.storage.modkey_sets_storage import DEFAULT_MODKEY_SET_NAME
 from app.storage.run_sets_storage import CURRENT_RUN_SET_ID, upsert_run_set
@@ -56,6 +62,7 @@ class RunHost(Protocol):
     def on_status_changed(self) -> None: ...
     def on_gauge_values_changed(self) -> None: ...
     def on_recent_inputs_changed(self) -> None: ...
+    def on_cycle_trace_changed(self) -> None: ...
     def before_start(self) -> None: ...
     def refresh_processes(self) -> None: ...
     def defer(self, action: Callable[[], None]) -> None: ...
@@ -162,6 +169,20 @@ def hexparty_readings_text(readings: list[HexPartyReading]) -> str:
     return "\n".join(lines)
 
 
+def glance_strip_readings_text(readings: list[GlanceStripReading]) -> str:
+    """실행 창 Glance 스트립 실시간 요약."""
+
+    def local(name: str) -> str:
+        return name.split(NAMESPACE_SEP, 1)[-1]
+
+    locals_ = [local(name) for name, _ in readings]
+    return "\n".join(
+        f"{short if locals_.count(short) == 1 else name}: "
+        f"{glance_strip_snapshot_summary(snap)}"
+        for (name, snap), short in zip(readings, locals_, strict=True)
+    )
+
+
 RECENT_INPUT_LIMIT = 10
 
 
@@ -176,6 +197,7 @@ class RecentInput:
     key: str
     at: float
     count: int = 1
+    dry_run: bool = False
 
 
 def push_recent_input(
@@ -183,12 +205,19 @@ def push_recent_input(
     name: str,
     key: str,
     at: float,
+    *,
+    dry_run: bool = False,
 ) -> list[RecentInput]:
-    """새 입력을 맨 앞에 넣는다. 직전 줄과 같은 동작·키면 합치고 시각만 바꾼다."""
-    if entries and entries[0].name == name and entries[0].key == key:
+    """새 입력을 맨 앞에 넣는다. 직전 줄과 같은 동작·키·모드면 합치고 시각만 바꾼다."""
+    if (
+        entries
+        and entries[0].name == name
+        and entries[0].key == key
+        and entries[0].dry_run == dry_run
+    ):
         head = entries[0]
-        return [RecentInput(name, key, at, head.count + 1), *entries[1:]]
-    return [RecentInput(name, key, at), *entries][:RECENT_INPUT_LIMIT]
+        return [RecentInput(name, key, at, head.count + 1, dry_run), *entries[1:]]
+    return [RecentInput(name, key, at, 1, dry_run), *entries][:RECENT_INPUT_LIMIT]
 
 
 def recent_input_lines(
@@ -200,10 +229,36 @@ def recent_input_lines(
         name = entry.name if show_profile else entry.name.split(NAMESPACE_SEP, 1)[-1]
         moment = datetime.fromtimestamp(entry.at)
         stamp = f"{moment:%H:%M:%S}.{moment.microsecond // 100_000}"
-        line = f"{stamp}  {name} ({entry.key})"
+        prefix = "[DRY] " if entry.dry_run else ""
+        line = f"{stamp}  {prefix}{name} ({entry.key})"
         if entry.count > 1:
             line += f" ×{entry.count}"
         lines.append(line)
+    return lines
+
+
+def cycle_trace_lines(
+    traces: Sequence[EventTrace],
+    *,
+    show_profile: bool,
+    max_lines: int = 12,
+) -> list[str]:
+    """실행 창 '진단' 섹션 줄: '✓ Heal' / '× Instant: 이동=정지 (이동 = 이동 중)'."""
+    lines: list[str] = []
+    for trace in traces[:max_lines]:
+        name = trace.name if show_profile else trace.name.split(NAMESPACE_SEP, 1)[-1]
+        if trace.status == "fired":
+            lines.append(f"✓ {name} ({trace.reason})" if trace.reason else f"✓ {name}")
+        else:
+            lines.append(f"× {name}: {trace.reason}" if trace.reason else f"× {name}")
+    if len(traces) > max_lines:
+        lines.append(
+            txt(
+                "… and {n} more",
+                "… 외 {n}건",
+                n=len(traces) - max_lines,
+            )
+        )
     return lines
 
 

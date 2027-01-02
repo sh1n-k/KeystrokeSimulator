@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 
 from app.domain.models import UserSettings
-from app.engine.processor import KeystrokeProcessor
+from app.engine.processor import EventTrace, KeystrokeProcessor
 from app.platform.input_router import InputRouter
 from app.presenters.run_support import RecentInput, RunHost
 from app.storage.settings_storage import USER_SETTINGS_PATH
@@ -38,14 +38,19 @@ class RunState:
         self.settings_path = settings_path
         self.settings: UserSettings = UserSettings()
         self.is_running = False
+        self.dry_run = False
         self.keystroke_processor: KeystrokeProcessor | None = None
         self.terminate_event = threading.Event()
-        # 실행 창에 보이는 게이지·HexParty 현재 값. 실행 중에만 채워진다.
+        # 실행 창에 보이는 게이지·HexParty·Glance 스트립 현재 값. 실행 중에만 채워진다.
         self.gauge_text = ""
         self.hexparty_text = ""
+        self.glance_strip_text = ""
         # 실행 창 '최근 입력'(최신이 앞). 멈춰도 남기고 다음 시작 때 비운다.
         self.recent_inputs: list[RecentInput] = []
         self.recent_inputs_show_profile = False
+        # 실행 창 '진단'(최근 사이클의 실행·탈락 사유). 멈춰도 남기고 다음 시작 때 비운다.
+        self.cycle_traces: list[EventTrace] = []
+        self.cycle_traces_show_profile = False
 
         self.runtime_toggle_enabled = False
         self.runtime_toggle_key: str | None = None

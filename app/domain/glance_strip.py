@@ -506,7 +506,7 @@ def glance_strip_condition_valid(cond: GlanceStripCondition) -> bool:
     return False
 
 
-def _numeric_snapshot_value(
+def glance_strip_numeric_value(
     snapshot: GlanceStripSnapshot, field_key: str
 ) -> int | None:
     if field_key == "player_hp":
@@ -536,7 +536,7 @@ def glance_strip_condition_matches(
             return False
         return (actual == cond.value) if cond.op == "eq" else (actual != cond.value)
     if cond.field in GLANCE_STRIP_NUMERIC_FIELDS:
-        val = _numeric_snapshot_value(snapshot, cond.field)
+        val = glance_strip_numeric_value(snapshot, cond.field)
         if val is None:
             return False
         if cond.min_val is not None and val < cond.min_val:
@@ -545,6 +545,41 @@ def glance_strip_condition_matches(
             return False
         return True
     return False
+
+
+def glance_strip_snapshot_summary(snapshot: GlanceStripSnapshot) -> str:
+    """실행 창 실시간 요약 한 줄."""
+    if not snapshot.valid:
+        return txt("not detected", "미감지")
+    parts: list[str] = []
+    combat = snapshot.states.get("combat")
+    if combat == "combat":
+        parts.append(txt("Combat", "전투"))
+    elif combat == "idle":
+        parts.append(txt("Idle", "평시"))
+    moving = snapshot.states.get("moving")
+    if moving == "moving":
+        parts.append(txt("Moving", "이동"))
+    elif moving == "still":
+        parts.append(txt("Still", "정지"))
+    cast = snapshot.states.get("cast")
+    if cast in ("casting", "channeling", "ending"):
+        parts.append(glance_strip_value_label("cast", cast))
+    if snapshot.states.get("target_cast") == "kick":
+        parts.append(txt("Kick", "차단가능"))
+    if snapshot.states.get("mounted") == "yes":
+        parts.append(txt("Mounted", "탈것"))
+    if snapshot.states.get("resting") == "yes":
+        parts.append(txt("Resting", "휴식"))
+    if snapshot.player_hp is not None:
+        parts.append(f"HP {snapshot.player_hp}%")
+    if snapshot.player_power is not None:
+        parts.append(txt("Pwr {v}%", "자원 {v}%", v=snapshot.player_power))
+    if snapshot.target_hp is not None:
+        parts.append(txt("Tgt {v}%", "적 {v}%", v=snapshot.target_hp))
+    if snapshot.combo is not None and snapshot.combo > 0:
+        parts.append(txt("CP {v}", "연계 {v}", v=snapshot.combo))
+    return " · ".join(parts) if parts else txt("OK", "정상")
 
 
 # ---------------------------------------------------------------------------

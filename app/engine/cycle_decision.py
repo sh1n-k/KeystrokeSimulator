@@ -7,9 +7,10 @@ raw 매칭 상태와 상태 스냅숏을 넘기고, 결과로 유효 상태와 �
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
 
-from app.domain.gauge import gauge_condition_matches
+from app.domain.gauge import gauge_condition_matches, gauge_condition_text
 from app.domain.glance_strip import GlanceStripSnapshot
 from app.domain.hexparty import HexPartySnapshot, HistoryEntry
 from app.domain.source_extensions import is_source_extension_mode
@@ -19,9 +20,25 @@ from app.engine.source_extensions import (
     ExtensionCycleState,
     build_extension_states,
 )
+from app.utils.i18n import txt
 
 if TYPE_CHECKING:
     from app.engine.event_compiler import EventData
+
+TraceStatus = Literal["fired", "blocked"]
+
+
+@dataclass(frozen=True)
+class EventTrace:
+    """한 사이클에서 동작 이벤트 1건의 판정 결과와 탈락 사유."""
+
+    name: str
+    status: TraceStatus
+    reason: str = ""
+
+
+def _short_name(name: str) -> str:
+    return name.split("/", 1)[-1]
 
 
 def gauge_conditions_match(
@@ -39,6 +56,26 @@ def gauge_conditions_match(
     return True
 
 
+def first_failed_gauge_condition(
+    evt: EventData,
+    gauge_values: Mapping[str, int | None],
+    gauge_dropping: Mapping[str, bool],
+) -> str | None:
+    for gauge_name, condition in (evt.get("gconds") or {}).items():
+        value = gauge_values.get(gauge_name)
+        if gauge_condition_matches(
+            condition,
+            value,
+            gauge_dropping.get(gauge_name, False),
+        ):
+            continue
+        short = _short_name(gauge_name)
+        if value is None:
+            return f"{short}: {txt('not detected', '미감지')}"
+        return f"{short}={value} ({gauge_condition_text('', condition).strip()})"
+    return None
+
+
 def _resolve_effective_states_impl(
     events: list[EventData],
     match_states: Mapping[str, bool],
@@ -50,6 +87,7 @@ def _resolve_effective_states_impl(
     extension_states: Mapping[str, ExtensionCycleState],
     now: float = 0.0,
     action_selections_out: dict[tuple[str, str], object] | None = None,
+    reasons_out: dict[str, str] | None = None,
 ) -> dict[str, bool]:
     events_by_name = {evt["name"]: evt for evt in events}
     resolved: dict[str, bool] = {}
@@ -60,6 +98,8 @@ def _resolve_effective_states_impl(
             return resolved[name]
         if name in visiting:
             # 편집기에서 순환을 막지만, 방어적으로 False 처리
+            if reasons_out is not None:
+                reasons_out[name] = txt("condition cycle", "조건 순환")
             return False
 
         evt = events_by_name.get(name)
@@ -68,10 +108,14 @@ def _resolve_effective_states_impl(
 
         if evt.get("runtime_toggle_member") and not runtime_toggle_active:
             resolved[name] = False
+            if reasons_out is not None:
+                reasons_out[name] = txt("hotkey set OFF", "단축키 묶음 꺼짐")
             return False
 
         if not match_states.get(name, False):
             resolved[name] = False
+            if reasons_out is not None:
+                reasons_out[name] = txt("screen mismatch", "화면 불일치")
             return False
 
         visiting.add(name)
@@ -85,6 +129,12 @@ def _resolve_effective_states_impl(
                 # '읽힘 여부'가 되어 !소스가 못 읽을 때 참이 되므로 거짓으로 둔다.
                 visiting.discard(name)
                 resolved[name] = False
+                if reasons_out is not None:
+                    reasons_out[name] = txt(
+                        "{name}: typed condition required",
+                        "{name}: 전용 조건 필요",
+                        name=_short_name(cond_name),
+                    )
                 return False
             if cond_name in events_by_name:
                 cond_value = resolve(cond_name)
@@ -94,22 +144,42 @@ def _resolve_effective_states_impl(
             if cond_value != expected:
                 visiting.discard(name)
                 resolved[name] = False
+                if reasons_out is not None:
+                    short = _short_name(cond_name)
+                    reasons_out[name] = (
+                        txt("{name} OFF", "{name} 꺼짐", name=short)
+                        if expected
+                        else txt("{name} ON", "{name} 켜짐", name=short)
+                    )
                 return False
 
         visiting.discard(name)
         if not gauge_conditions_match(evt, gauge_values, gauge_dropping):
             resolved[name] = False
+            if reasons_out is not None:
+                reasons_out[name] = (
+                    first_failed_gauge_condition(evt, gauge_values, gauge_dropping)
+                    or txt("gauge mismatch", "게이지 불일치")
+                )
             return False
         for ext in ENGINE_SOURCE_EXTENSIONS:
             ext_state = extension_states.get(ext.mode)
             if not ext.conditions_match(evt, ext_state, now):
                 resolved[name] = False
+                if reasons_out is not None:
+                    reasons_out[name] = (
+                        ext.first_failed_condition(evt, ext_state, now) or ""
+                    )
                 return False
             ok, selection = ext.select_action_target(
                 evt, events_by_name, ext_state, now
             )
             if not ok:
                 resolved[name] = False
+                if reasons_out is not None:
+                    reasons_out[name] = ext.action_failure_reason(
+                        evt, events_by_name, ext_state, now
+                    )
                 return False
             if selection is not None and action_selections_out is not None:
                 action_selections_out[(ext.mode, name)] = selection
@@ -244,6 +314,150 @@ def dedupe_events_for_execution(events: list[EventData]) -> list[EventData]:
     return deduped
 
 
+def _decide_cycle_impl(
+    events: list[EventData],
+    capture_match_states: Mapping[str, bool],
+    base_states: Mapping[str, bool],
+    *,
+    runtime_toggle_active: bool,
+    gauge_values: Mapping[str, int | None],
+    gauge_dropping: Mapping[str, bool],
+    cooling: Collection[str] = frozenset(),
+    extension_states: Mapping[str, ExtensionCycleState] | None = None,
+    hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
+    hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
+    | None = None,
+    hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
+    glance_strip_snapshots: Mapping[str, GlanceStripSnapshot] | None = None,
+    now: float = 0.0,
+    collect_trace: bool = False,
+) -> tuple[dict[str, bool], list[EventData], list[EventTrace]]:
+    match_states = dict(capture_match_states)
+    for evt in events:
+        if evt.get("screenless"):
+            match_states[evt["name"]] = True
+    ext_states = build_extension_states(
+        extension_states=extension_states,
+        hexparty_snapshots=hexparty_snapshots,
+        hexparty_histories=hexparty_histories,
+        hexparty_unit_cooling=hexparty_unit_cooling,
+        glance_strip_snapshots=glance_strip_snapshots,
+    )
+    action_selections: dict[tuple[str, str], object] = {}
+    reasons: dict[str, str] | None = {} if collect_trace else None
+    states = _resolve_effective_states_impl(
+        events,
+        match_states,
+        base_states,
+        runtime_toggle_active=runtime_toggle_active,
+        gauge_values=gauge_values,
+        gauge_dropping=gauge_dropping,
+        extension_states=ext_states,
+        now=now,
+        action_selections_out=action_selections,
+        reasons_out=reasons,
+    )
+    events_by_name = {evt["name"]: evt for evt in events}
+    executable: list[EventData] = []
+    post_reasons: dict[str, str] = {}
+    for evt in events:
+        name = evt["name"]
+        if not evt["exec"] or not states.get(name, False):
+            continue
+        if name in cooling:
+            if collect_trace:
+                post_reasons[name] = txt("cooldown", "쿨다운 중")
+            continue
+        resolved_evt: EventData | None = evt
+        for ext in ENGINE_SOURCE_EXTENSIONS:
+            if resolved_evt is None:
+                break
+            resolved_evt = ext.resolve_action(
+                resolved_evt,
+                events_by_name,
+                ext_states.get(ext.mode),
+                now,
+                selection=action_selections.get((ext.mode, name)),
+            )
+        if resolved_evt is not None:
+            executable.append(resolved_evt)
+        elif collect_trace:
+            post_reasons[name] = txt("no mapped key", "실행 키 없음")
+
+    prioritized = select_by_group_priority(executable)
+    if collect_trace:
+        winners_by_group = {
+            evt["group"]: evt["name"] for evt in prioritized if evt["group"]
+        }
+        for evt in executable:
+            group = evt["group"]
+            if group and winners_by_group.get(group) != evt["name"]:
+                winner = winners_by_group[group]
+                post_reasons[evt["name"]] = txt(
+                    "yielded to {winner}",
+                    "우선순위 밀림 ({winner})",
+                    winner=_short_name(winner),
+                )
+
+    final_events: list[EventData] = []
+    if collect_trace:
+        seen_sigs: dict[tuple[object, ...], str] = {}
+        for evt in prioritized:
+            sig = event_execution_signature(evt)
+            keeper = seen_sigs.get(sig)
+            if keeper is not None:
+                post_reasons[evt["name"]] = txt(
+                    "duplicate of {keeper}",
+                    "중복 생략 ({keeper})",
+                    keeper=_short_name(keeper),
+                )
+                continue
+            seen_sigs[sig] = evt["name"]
+            final_events.append(evt)
+    else:
+        final_events = dedupe_events_for_execution(prioritized)
+
+    traces: list[EventTrace] = []
+    if collect_trace:
+        final_by_name = {evt["name"]: evt for evt in final_events}
+        for evt in events:
+            if not evt["exec"]:
+                continue
+            name = evt["name"]
+            if not states.get(name, False):
+                traces.append(
+                    EventTrace(
+                        name=name,
+                        status="blocked",
+                        reason=(reasons or {}).get(name, ""),
+                    )
+                )
+            elif name in post_reasons:
+                traces.append(
+                    EventTrace(name=name, status="blocked", reason=post_reasons[name])
+                )
+            elif (final_evt := final_by_name.get(name)) is not None:
+                if final_evt.get("wait"):
+                    traces.append(
+                        EventTrace(
+                            name=name,
+                            status="fired",
+                            reason=txt("wait action", "대기 동작"),
+                        )
+                    )
+                elif not final_evt.get("key"):
+                    traces.append(
+                        EventTrace(
+                            name=name,
+                            status="blocked",
+                            reason=txt("unsupported key", "지원하지 않는 키"),
+                        )
+                    )
+                else:
+                    traces.append(EventTrace(name=name, status="fired"))
+    return states, final_events, traces
+
+
 def decide_cycle(
     events: list[EventData],
     capture_match_states: Mapping[str, bool],
@@ -268,48 +482,56 @@ def decide_cycle(
     쿨다운 중인 동작(cooling)은 유효 상태는 그대로 두고 실행 후보에서만 빠져,
     같은 그룹의 다음 순위가 대신 실행될 수 있다.
     """
-    match_states = dict(capture_match_states)
-    for evt in events:
-        if evt.get("screenless"):
-            match_states[evt["name"]] = True
-    ext_states = build_extension_states(
+    states, final_events, _traces = _decide_cycle_impl(
+        events,
+        capture_match_states,
+        base_states,
+        runtime_toggle_active=runtime_toggle_active,
+        gauge_values=gauge_values,
+        gauge_dropping=gauge_dropping,
+        cooling=cooling,
         extension_states=extension_states,
         hexparty_snapshots=hexparty_snapshots,
         hexparty_histories=hexparty_histories,
         hexparty_unit_cooling=hexparty_unit_cooling,
         glance_strip_snapshots=glance_strip_snapshots,
+        now=now,
+        collect_trace=False,
     )
-    action_selections: dict[tuple[str, str], object] = {}
-    states = _resolve_effective_states_impl(
+    return states, final_events
+
+
+def decide_cycle_with_trace(
+    events: list[EventData],
+    capture_match_states: Mapping[str, bool],
+    base_states: Mapping[str, bool],
+    *,
+    runtime_toggle_active: bool,
+    gauge_values: Mapping[str, int | None],
+    gauge_dropping: Mapping[str, bool],
+    cooling: Collection[str] = frozenset(),
+    extension_states: Mapping[str, ExtensionCycleState] | None = None,
+    hexparty_snapshots: Mapping[str, HexPartySnapshot] | None = None,
+    hexparty_histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
+    | None = None,
+    hexparty_unit_cooling: Mapping[str, Collection[str]] | None = None,
+    glance_strip_snapshots: Mapping[str, GlanceStripSnapshot] | None = None,
+    now: float = 0.0,
+) -> tuple[dict[str, bool], list[EventData], list[EventTrace]]:
+    """`decide_cycle`과 동일한 판정 결과에 동작별 실행·탈락 사유를 덧붙여 반환한다."""
+    return _decide_cycle_impl(
         events,
-        match_states,
+        capture_match_states,
         base_states,
         runtime_toggle_active=runtime_toggle_active,
         gauge_values=gauge_values,
         gauge_dropping=gauge_dropping,
-        extension_states=ext_states,
+        cooling=cooling,
+        extension_states=extension_states,
+        hexparty_snapshots=hexparty_snapshots,
+        hexparty_histories=hexparty_histories,
+        hexparty_unit_cooling=hexparty_unit_cooling,
+        glance_strip_snapshots=glance_strip_snapshots,
         now=now,
-        action_selections_out=action_selections,
+        collect_trace=True,
     )
-    events_by_name = {evt["name"]: evt for evt in events}
-    executable: list[EventData] = []
-    for evt in events:
-        if (
-            evt["exec"]
-            and states.get(evt["name"], False)
-            and evt["name"] not in cooling
-        ):
-            resolved_evt: EventData | None = evt
-            for ext in ENGINE_SOURCE_EXTENSIONS:
-                if resolved_evt is None:
-                    break
-                resolved_evt = ext.resolve_action(
-                    resolved_evt,
-                    events_by_name,
-                    ext_states.get(ext.mode),
-                    now,
-                    selection=action_selections.get((ext.mode, evt["name"])),
-                )
-            if resolved_evt is not None:
-                executable.append(resolved_evt)
-    return states, dedupe_events_for_execution(select_by_group_priority(executable))

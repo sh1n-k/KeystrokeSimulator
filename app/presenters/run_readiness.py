@@ -60,7 +60,9 @@ class RunReadinessMixin(RunState):
                 )
             return {
                 "can_start": True,
-                "badge_text": txt("Running", "실행 중"),
+                "badge_text": txt("Dry-Run", "드라이런")
+                if self.dry_run
+                else txt("Running", "실행 중"),
                 "title": txt(
                     "Simulation is active for the selected target.",
                     "선택한 대상에 대해 시뮬레이션이 실행 중입니다.",
@@ -332,9 +334,13 @@ class RunReadinessMixin(RunState):
         wheel = {"W_UP": txt("wheel ↑", "휠 ↑"), "W_DN": txt("wheel ↓", "휠 ↓")}
         return wheel.get(key, key)
 
-    @staticmethod
-    def run_dock_text(running: bool) -> str:
+    def run_dock_text(self, running: bool) -> str:
         """상태 줄과 겹치지 않게, 실행 중 멈추는 방법만 알린다."""
+        if running and self.dry_run:
+            return txt(
+                "Dry-run active: no keys are sent. Press the hotkey or Stop to halt.",
+                "드라이런 중: 키를 누르지 않습니다. 단축키나 중지로 멈춥니다.",
+            )
         if running:
             return txt(
                 "Press the hotkey or Stop to halt.",

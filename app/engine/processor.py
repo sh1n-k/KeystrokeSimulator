@@ -15,12 +15,18 @@ from app.domain.gauge import drop_detected
 from app.domain.glance_strip import GlanceStripSnapshot
 from app.domain.hexparty import HexPartySnapshot
 from app.domain.models import EventModel, ModificationKeys, UserSettings
-from app.engine.cycle_decision import decide_cycle, event_execution_signature
+from app.engine.cycle_decision import (
+    EventTrace,
+    decide_cycle,
+    decide_cycle_with_trace,
+    event_execution_signature,
+)
 from app.engine.event_compiler import (
     CaptureGroup,
     CheckPoint,
     EventData,
     GaugeReading,
+    GlanceStripReading,
     HexPartyReading,
     Rect,
     build_capture_groups,
@@ -62,7 +68,9 @@ __all__ = [
     "CaptureGroup",
     "CheckPoint",
     "EventData",
+    "EventTrace",
     "GaugeReading",
+    "GlanceStripReading",
     "HexPartyReading",
     "KeystrokeProcessor",
     "Rect",
@@ -97,16 +105,23 @@ class KeystrokeProcessor:
         mod_keys: ModificationKeys,
         term_event: threading.Event,
         *,
+        dry_run: bool = False,
         on_target_lost: Callable[[int], None] | None = None,
         on_gauge_values: Callable[[list[GaugeReading]], None] | None = None,
         on_hexparty_values: Callable[[list[HexPartyReading]], None] | None = None,
+        on_glance_strip_values: Callable[[list[GlanceStripReading]], None] | None = None,
         on_key_pressed: Callable[[str, str], None] | None = None,
+        on_cycle_trace: Callable[[list[EventTrace]], None] | None = None,
     ) -> None:
         self.main_app = main_app
+        self.dry_run = bool(dry_run)
         self._on_gauge_values = on_gauge_values
         self._on_hexparty_values = on_hexparty_values
+        self._on_glance_strip_values = on_glance_strip_values
         self._on_target_lost = on_target_lost
         self._on_key_pressed = on_key_pressed
+        self._on_cycle_trace = on_cycle_trace
+        self._trace_emitted: list[EventTrace] | None = None
         self._last_alive_check = 0.0
         self.term_event = term_event
         self.os_type = platform.system()
@@ -121,7 +136,7 @@ class KeystrokeProcessor:
             s.key_pressed_time_max / 1000,
         )
 
-        self.sim = KeySimulator(self.os_type)
+        self.sim = KeySimulator(self.os_type, dry_run=self.dry_run)
         self.key_codes = {**KeyUtils.get_key_list(), **self.sim.mouse_codes}
 
         self.key_lock = threading.Lock()
@@ -300,7 +315,8 @@ class KeystrokeProcessor:
 
     def _create_extension_runtimes(self) -> dict[str, SourceExtensionRuntime]:
         return create_extension_runtimes(
-            on_hexparty_values=getattr(self, "_on_hexparty_values", None)
+            on_hexparty_values=getattr(self, "_on_hexparty_values", None),
+            on_glance_strip_values=getattr(self, "_on_glance_strip_values", None),
         )
 
     def _get_extension_runtimes(self) -> dict[str, SourceExtensionRuntime]:
@@ -543,17 +559,32 @@ class KeystrokeProcessor:
         extension_states = {
             mode: runtime.cycle_state(now) for mode, runtime in runtimes.items()
         }
-        local_states, final_events = decide_cycle(
-            self.event_data_list,
-            local_match_states,
-            base_states,
-            runtime_toggle_active=runtime_toggle_active,
-            gauge_values=self.gauge_values,
-            gauge_dropping=self.gauge_dropping,
-            cooling=cooling,
-            extension_states=extension_states,
-            now=now,
-        )
+        on_trace = getattr(self, "_on_cycle_trace", None)
+        if on_trace is not None:
+            local_states, final_events, traces = decide_cycle_with_trace(
+                self.event_data_list,
+                local_match_states,
+                base_states,
+                runtime_toggle_active=runtime_toggle_active,
+                gauge_values=self.gauge_values,
+                gauge_dropping=self.gauge_dropping,
+                cooling=cooling,
+                extension_states=extension_states,
+                now=now,
+            )
+            self._emit_cycle_trace(traces)
+        else:
+            local_states, final_events = decide_cycle(
+                self.event_data_list,
+                local_match_states,
+                base_states,
+                runtime_toggle_active=runtime_toggle_active,
+                gauge_values=self.gauge_values,
+                gauge_dropping=self.gauge_dropping,
+                cooling=cooling,
+                extension_states=extension_states,
+                now=now,
+            )
 
         with self.state_lock:
             self.current_states.update(local_states)
@@ -565,6 +596,18 @@ class KeystrokeProcessor:
         ]
         if tasks:
             await asyncio.gather(*tasks)
+
+    def _emit_cycle_trace(self, traces: list[EventTrace]) -> None:
+        callback = getattr(self, "_on_cycle_trace", None)
+        if callback is None:
+            return
+        if traces == getattr(self, "_trace_emitted", None):
+            return
+        self._trace_emitted = traces
+        try:
+            callback(traces)
+        except Exception as exc:
+            logger.debug(f"Cycle trace callback failed: {exc}")
 
     def _extract_roi(self, img: ImageFrame, evt: EventData) -> ImageFrame | None:
         if not hasattr(self, "_roi_warn_logged"):
@@ -731,7 +774,8 @@ class KeystrokeProcessor:
             )
 
         if down:
-            self._log_key_execution("Async", evt, target_duration, state_snapshot)
+            mode = "DryRun" if getattr(self, "dry_run", False) else "Async"
+            self._log_key_execution(mode, evt, target_duration, state_snapshot)
             cooldown_s = evt.get("cooldown_s", 0.0)
             if cooldown_s > 0:
                 self._start_cooldown(evt, cooldown_s)

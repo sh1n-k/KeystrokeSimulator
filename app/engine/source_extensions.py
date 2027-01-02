@@ -14,10 +14,16 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias
 from loguru import logger
 
 from app.domain.glance_strip import (
+    GLANCE_STRIP_NUMERIC_FIELDS,
+    GLANCE_STRIP_STATE_FIELDS,
     GlanceStripSnapshot,
     decode_glance_strip_grid,
     glance_strip_capture_bounds,
     glance_strip_condition_matches,
+    glance_strip_condition_text,
+    glance_strip_field_label,
+    glance_strip_numeric_value,
+    glance_strip_value_label,
 )
 from app.domain.hexparty import (
     HEXPARTY_DELTA_WINDOW_MAX_MS,
@@ -29,6 +35,7 @@ from app.domain.hexparty import (
     evaluate_hexparty_action,
     hexparty_capture_bounds,
     hexparty_condition_matches,
+    hexparty_condition_text,
 )
 from app.domain.models import EventModel
 from app.domain.source_extensions import ExtensionMode
@@ -40,9 +47,18 @@ from app.engine.hexparty_probe import locate_hexparty_on_screen, probe_hexparty_
 from app.engine.image_frame import ImageFrame
 from app.engine.modification_keys import normalize_key_name
 from app.engine.screen_probe import frame_rgb_sampler
+from app.utils.i18n import txt
 
 if TYPE_CHECKING:
-    from app.engine.event_compiler import EventData, HexPartyReading
+    from app.engine.event_compiler import (
+        EventData,
+        GlanceStripReading,
+        HexPartyReading,
+    )
+
+
+def _short_name(name: str) -> str:
+    return name.split("/", 1)[-1]
 
 
 # ------------------------------------------------------------------
@@ -196,9 +212,15 @@ class SourceExtensionRuntime(Protocol):
 class GlanceStripRuntime:
     mode: ExtensionMode = "glance_strip"
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        on_values: Callable[[list[GlanceStripReading]], None] | None = None,
+    ) -> None:
         self.snapshots: dict[str, GlanceStripSnapshot] = {}
         self._pending: dict[str, GlanceStripSnapshot] = {}
+        self._emitted: list[GlanceStripReading] | None = None
+        self._on_values = on_values
 
     def has_sources(self, events_data: list[EventData]) -> bool:
         return any(evt.get("mode") == self.mode for evt in events_data)
@@ -258,6 +280,24 @@ class GlanceStripRuntime:
         pending, self._pending = self._pending, {}
         if pending:
             self.snapshots.update(pending)
+        if self._on_values is None:
+            return
+        sources = [
+            evt["name"] for evt in events_data if evt.get("mode") == self.mode
+        ]
+        if not sources:
+            return
+        readings: list[GlanceStripReading] = [
+            (name, self.snapshots.get(name, GlanceStripSnapshot(valid=False)))
+            for name in sources
+        ]
+        if readings == self._emitted:
+            return
+        self._emitted = readings
+        try:
+            self._on_values(readings)
+        except Exception as exc:
+            logger.debug(f"GlanceStrip value callback failed: {exc}")
 
     def cycle_state(self, now: float) -> ExtensionCycleState:
         return GlanceStripCycleState(snapshots=self.snapshots)
@@ -448,6 +488,10 @@ class EngineSourceExtension(Protocol):
         self, evt: EventData, state: ExtensionCycleState | None, now: float
     ) -> bool: ...
 
+    def first_failed_condition(
+        self, evt: EventData, state: ExtensionCycleState | None, now: float
+    ) -> str | None: ...
+
     def select_action_target(
         self,
         evt: EventData,
@@ -455,6 +499,14 @@ class EngineSourceExtension(Protocol):
         state: ExtensionCycleState | None,
         now: float,
     ) -> tuple[bool, object | None]: ...
+
+    def action_failure_reason(
+        self,
+        evt: EventData,
+        events_by_name: Mapping[str, EventData],
+        state: ExtensionCycleState | None,
+        now: float,
+    ) -> str: ...
 
     def resolve_action(
         self,
@@ -587,6 +639,37 @@ class _GlanceStripEngineExtension:
                 return False
         return True
 
+    def first_failed_condition(
+        self, evt: EventData, state: ExtensionCycleState | None, now: float
+    ) -> str | None:
+        conds = evt.get("gs_conds") or ()
+        if not conds:
+            return None
+        snapshots: Mapping[str, GlanceStripSnapshot] = (
+            state.snapshots if isinstance(state, GlanceStripCycleState) else {}
+        )
+        for cond in conds:
+            snap = snapshots.get(cond.source)
+            if glance_strip_condition_matches(cond, snap):
+                continue
+            if snap is None or not snap.valid:
+                return f"{_short_name(cond.source)}: {txt('not detected', '미감지')}"
+            label = glance_strip_field_label(cond.field)
+            if cond.field in GLANCE_STRIP_STATE_FIELDS:
+                actual = snap.states.get(cond.field, "unknown")
+                if actual == "unknown":
+                    return f"{label}: {txt('unknown', '알 수 없음')}"
+                actual_lbl = glance_strip_value_label(cond.field, actual)
+                return f"{label}={actual_lbl} ({glance_strip_condition_text(cond)})"
+            if cond.field in GLANCE_STRIP_NUMERIC_FIELDS:
+                val = glance_strip_numeric_value(snap, cond.field)
+                if val is None:
+                    return f"{label}: {txt('unreadable', '읽기 불가')}"
+                unit = "" if cond.field == "combo" else "%"
+                return f"{label}={val}{unit} ({glance_strip_condition_text(cond)})"
+            return glance_strip_condition_text(cond)
+        return None
+
     def select_action_target(
         self,
         evt: EventData,
@@ -595,6 +678,15 @@ class _GlanceStripEngineExtension:
         now: float,
     ) -> tuple[bool, object | None]:
         return (True, None)
+
+    def action_failure_reason(
+        self,
+        evt: EventData,
+        events_by_name: Mapping[str, EventData],
+        state: ExtensionCycleState | None,
+        now: float,
+    ) -> str:
+        return ""
 
     def resolve_action(
         self,
@@ -706,6 +798,31 @@ class _HexPartyEngineExtension:
                 return False
         return True
 
+    def first_failed_condition(
+        self, evt: EventData, state: ExtensionCycleState | None, now: float
+    ) -> str | None:
+        conds = evt.get("hp_conds") or ()
+        if not conds:
+            return None
+        snapshots: Mapping[str, HexPartySnapshot]
+        histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
+        if isinstance(state, HexPartyCycleState):
+            snapshots = state.snapshots
+            histories = state.histories
+        else:
+            snapshots = {}
+            histories = {}
+        for cond in conds:
+            snap = snapshots.get(cond.source)
+            hist = histories.get(cond.source, {})
+            if hexparty_condition_matches(cond, snap, hist, now):
+                continue
+            src = _short_name(cond.source)
+            if snap is None or not snap.valid:
+                return f"{src}: {txt('not detected', '미감지')}"
+            return f"{src}: {hexparty_condition_text(cond)}"
+        return None
+
     def select_action_target(
         self,
         evt: EventData,
@@ -740,6 +857,48 @@ class _HexPartyEngineExtension:
         if target_unit is None:
             return (False, None)
         return (True, target_unit)
+
+    def action_failure_reason(
+        self,
+        evt: EventData,
+        events_by_name: Mapping[str, EventData],
+        state: ExtensionCycleState | None,
+        now: float,
+    ) -> str:
+        hp_action = evt.get("hp_action")
+        if hp_action is None:
+            return ""
+        snapshots: Mapping[str, HexPartySnapshot]
+        histories: Mapping[str, Mapping[tuple[str, str], Sequence[HistoryEntry]]]
+        unit_cooling: Mapping[str, Collection[str]]
+        if isinstance(state, HexPartyCycleState):
+            snapshots = state.snapshots
+            histories = state.histories
+            unit_cooling = state.unit_cooling
+        else:
+            snapshots = {}
+            histories = {}
+            unit_cooling = {}
+        snap = snapshots.get(hp_action.source)
+        if snap is None or not snap.valid:
+            return f"{_short_name(hp_action.source)}: {txt('not detected', '미감지')}"
+        unmapped = _unmapped_hexparty_units(evt, events_by_name)
+        if len(unmapped) >= len(HEXPARTY_UNITS):
+            return txt("no unit keys mapped", "대상 키 미설정")
+        cooling = set(unit_cooling.get(evt["name"], ()))
+        if (
+            cooling
+            and evaluate_hexparty_action(
+                hp_action,
+                snap,
+                histories.get(hp_action.source, {}),
+                now,
+                blocked_units=unmapped,
+            )
+            is not None
+        ):
+            return txt("unit on cooldown", "대상 쿨다운 중")
+        return txt("no matching target", "조건 맞는 대상 없음")
 
     def resolve_action(
         self,
@@ -798,9 +957,10 @@ def get_engine_source_extension(mode: str | None) -> EngineSourceExtension | Non
 def create_extension_runtimes(
     *,
     on_hexparty_values: Callable[[list[HexPartyReading]], None] | None = None,
+    on_glance_strip_values: Callable[[list[GlanceStripReading]], None] | None = None,
 ) -> dict[str, SourceExtensionRuntime]:
     return {
-        "glance_strip": GlanceStripRuntime(),
+        "glance_strip": GlanceStripRuntime(on_values=on_glance_strip_values),
         "hexparty": HexPartyRuntime(on_values=on_hexparty_values),
     }
 

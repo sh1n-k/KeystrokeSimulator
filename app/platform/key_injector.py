@@ -285,16 +285,21 @@ def _darwin_key_release(code: int) -> None:
 
 
 class KeySimulator:
-    def __init__(self, os_type: str) -> None:
+    def __init__(self, os_type: str, *, dry_run: bool = False) -> None:
         self.os_type = os_type
+        self.dry_run = bool(dry_run)
         # 키 이름표에 더해 쓸 마우스 동작 값의 주입 코드. 지원하는 OS에만 있다.
-        self.mouse_codes: dict[str, int] = {}
-        if os_type == "Windows":
-            self.press: KeyAction = _windows_key_press
-            self.release: KeyAction = _windows_key_release
+        self.mouse_codes: dict[str, int] = (
+            _DARWIN_MOUSE_CODES if os_type == "Darwin" else {}
+        )
+        if self.dry_run:
+            self.press: KeyAction = _noop_key_action
+            self.release: KeyAction = _noop_key_action
+        elif os_type == "Windows":
+            self.press = _windows_key_press
+            self.release = _windows_key_release
         elif os_type == "Darwin":
             self.press = _darwin_key_press
             self.release = _darwin_key_release
-            self.mouse_codes = _DARWIN_MOUSE_CODES
         else:
             self.press = self.release = _noop_key_action

@@ -15,6 +15,7 @@ from loguru import logger
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QGuiApplication
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -195,6 +196,9 @@ class RunWindow(QMainWindow):
         self.modkey_edit_button.clicked.connect(self.open_modkeys)
         grid.addWidget(self.modkey_combo, 2, 1)
         grid.addWidget(self.modkey_edit_button, 2, 2)
+        self.chk_dry_run = QCheckBox()
+        self.chk_dry_run.toggled.connect(self._on_dry_run_toggled)
+        grid.addWidget(self.chk_dry_run, 3, 1, 1, 2)
         root.addWidget(card)
 
         status_row = QHBoxLayout()
@@ -231,6 +235,22 @@ class RunWindow(QMainWindow):
         )
         self.lbl_recent.hide()
         root.addWidget(self.lbl_recent)
+        # 최근 사이클의 실행·탈락 사유 진단(기본 접힘). 멈춰도 남긴다.
+        self.btn_trace = QToolButton()
+        self.btn_trace.setAutoRaise(True)
+        self.btn_trace.setCheckable(True)
+        self.btn_trace.setChecked(False)
+        self.btn_trace.toggled.connect(self._on_trace_toggled)
+        self.btn_trace.hide()
+        root.addWidget(self.btn_trace, 0, Qt.AlignmentFlag.AlignLeft)
+        self.lbl_trace = QLabel()
+        self.lbl_trace.setWordWrap(True)
+        style.caption(self.lbl_trace)
+        self.lbl_trace.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.lbl_trace.hide()
+        root.addWidget(self.lbl_trace)
         root.addStretch(1)
 
         dock = QHBoxLayout()
@@ -314,6 +334,15 @@ class RunWindow(QMainWindow):
         self.edit_button.setText(txt("Edit…", "편집…"))
         self.lbl_modkeys.setText(txt("Modifier keys", "수정키"))
         self.modkey_edit_button.setText(txt("Edit…", "편집…"))
+        self.chk_dry_run.setText(
+            txt("Dry-run (do not send keys)", "드라이런 (키 입력 안 함)")
+        )
+        self.chk_dry_run.setToolTip(
+            txt(
+                "Evaluate conditions and record triggers without sending key or mouse inputs.",
+                "키나 마우스 입력을 보내지 않고 조건 판정과 발동 기록만 수행합니다.",
+            )
+        )
         self.refresh_button.setToolTip(txt("Refresh", "새로고침"))
         self.tools_button.setToolTip(txt("Tools", "도구"))
         self._build_tools_menus()
@@ -460,7 +489,15 @@ class RunWindow(QMainWindow):
         if not self.run.is_running:
             text = ""
         else:
-            parts = [p for p in (self.run.gauge_text, self.run.hexparty_text) if p]
+            parts = [
+                p
+                for p in (
+                    self.run.gauge_text,
+                    self.run.hexparty_text,
+                    self.run.glance_strip_text,
+                )
+                if p
+            ]
             text = "\n".join(parts)
         self.lbl_gauges.setText(text)
         self.lbl_gauges.setVisible(bool(text))
@@ -491,6 +528,34 @@ class RunWindow(QMainWindow):
         self._update_recent_inputs()
         if not checked:
             QTimer.singleShot(0, self, self._fit_height)
+
+    def on_cycle_trace_changed(self) -> None:
+        self._update_cycle_trace()
+        if not self.run.cycle_traces:
+            QTimer.singleShot(0, self, self._fit_height)
+
+    def _update_cycle_trace(self) -> None:
+        lines = self.run.cycle_trace_lines()
+        visible = self.run.is_running or bool(lines)
+        if not visible and not self.btn_trace.isHidden():
+            QTimer.singleShot(0, self, self._fit_height)
+        open_ = self.btn_trace.isChecked()
+        mark = tokens.ICON_EXPANDED if open_ else tokens.ICON_COLLAPSED
+        self.btn_trace.setText(f"{mark} {txt('Diagnostics', '진단')}")
+        self.btn_trace.setVisible(visible)
+        self.lbl_trace.setText(
+            "\n".join(lines) if lines else txt("None yet", "아직 없음")
+        )
+        self.lbl_trace.setVisible(visible and open_)
+
+    def _on_trace_toggled(self, checked: bool) -> None:
+        StateUtils.save_main_app_state(diagnostics_open=checked)
+        self._update_cycle_trace()
+        if not checked:
+            QTimer.singleShot(0, self, self._fit_height)
+
+    def _on_dry_run_toggled(self, checked: bool) -> None:
+        self.run.set_dry_run(checked)
 
     def _fit_height(self) -> None:
         if self._closing:
@@ -580,6 +645,11 @@ class RunWindow(QMainWindow):
             self.btn_recent.blockSignals(True)
             self.btn_recent.setChecked(recent_open)
             self.btn_recent.blockSignals(False)
+        diagnostics_open = state.get("diagnostics_open")
+        if isinstance(diagnostics_open, bool):
+            self.btn_trace.blockSignals(True)
+            self.btn_trace.setChecked(diagnostics_open)
+            self.btn_trace.blockSignals(False)
         pos = StateUtils.parse_slash_int_pair(state.get("main_pos"))
         # 저장된 위치가 없거나 지금 화면 밖이면(모니터 분리 등) 가운데에 둔다.
         if pos is not None and any(
@@ -600,7 +670,13 @@ class RunWindow(QMainWindow):
     def update_ui(self) -> None:
         running = self.run.is_running
         readiness = self.run.readiness()
-        for widget in (self.process_combo, self.refresh_button, self.target_combo, self.modkey_combo):
+        for widget in (
+            self.process_combo,
+            self.refresh_button,
+            self.target_combo,
+            self.modkey_combo,
+            self.chk_dry_run,
+        ):
             widget.setEnabled(not running)
         # 작업 공간은 실행 중에도 연다. 편집은 다음 시작부터 반영된다.
         self.edit_button.setEnabled(True)
@@ -654,6 +730,7 @@ class RunWindow(QMainWindow):
         self.lbl_run_status.setText(self.run.run_dock_text(running))
         self._update_gauges()
         self._update_recent_inputs()
+        self._update_cycle_trace()
 
     @staticmethod
     def _status_action_label(action: StatusAction) -> str:

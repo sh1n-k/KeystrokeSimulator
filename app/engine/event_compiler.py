@@ -12,7 +12,7 @@ from typing import NotRequired, TypedDict
 from loguru import logger
 
 from app.domain.gauge import gauge_cell_points, gauge_start_position
-from app.domain.glance_strip import GlanceStripCondition
+from app.domain.glance_strip import GlanceStripCondition, GlanceStripSnapshot
 from app.domain.hexparty import (
     HexPartyAction,
     HexPartyCondition,
@@ -91,6 +91,8 @@ class EventData(TypedDict):
 GaugeReading = tuple[str, int | None, int]
 # 실행 창 표시용 HexParty 값: (이벤트 이름, HexPartySnapshot)
 HexPartyReading = tuple[str, HexPartySnapshot]
+# 실행 창 표시용 Glance 스트립 값: (이벤트 이름, GlanceStripSnapshot)
+GlanceStripReading = tuple[str, GlanceStripSnapshot]
 
 
 class CaptureGroup(TypedDict):

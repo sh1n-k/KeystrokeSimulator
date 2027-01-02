@@ -20,12 +20,20 @@ from app.domain.runtime_toggle import (
     normalize_runtime_toggle_trigger,
     runtime_toggle_member_count,
 )
-from app.engine.processor import GaugeReading, HexPartyReading, KeystrokeProcessor
+from app.engine.processor import (
+    EventTrace,
+    GaugeReading,
+    GlanceStripReading,
+    HexPartyReading,
+    KeystrokeProcessor,
+)
 from app.platform.system import ProcessUtils
 from app.presenters.run_input import RunInputController
 from app.presenters.run_readiness import RunReadinessMixin
 from app.presenters.run_support import (
+    cycle_trace_lines,
     gauge_readings_text,
+    glance_strip_readings_text,
     hexparty_readings_text,
     process_name,
     push_recent_input,
@@ -232,6 +240,11 @@ class RunController(RunReadinessMixin):
 
     # ── start / stop ───────────────────────────────────────────────────
 
+    def set_dry_run(self, enabled: bool) -> None:
+        if self.is_running:
+            return
+        self.dry_run = bool(enabled)
+
     def toggle_start_stop(self) -> None:
         # Start/stop can take hundreds of ms (processor + UI + sound). A second
         # Option+Shift during that window must not be dropped silently.
@@ -296,10 +309,13 @@ class RunController(RunReadinessMixin):
                 events,
                 mod_keys,
                 self.terminate_event,
+                dry_run=self.dry_run,
                 on_target_lost=self.report_target_process_lost,
                 on_gauge_values=self.report_gauge_values,
                 on_hexparty_values=self.report_hexparty_values,
+                on_glance_strip_values=self.report_glance_strip_values,
                 on_key_pressed=self.report_key_pressed,
+                on_cycle_trace=self.report_cycle_trace,
             )
         except Exception:
             self.keystroke_processor = None
@@ -319,6 +335,9 @@ class RunController(RunReadinessMixin):
         self.recent_inputs = []
         self.recent_inputs_show_profile = len(run_names) > 1
         self.host.on_recent_inputs_changed()
+        self.cycle_traces = []
+        self.cycle_traces_show_profile = len(run_names) > 1
+        self.host.on_cycle_trace_changed()
         self.keystroke_processor.start()
         self.save_state()
         self.sound_player.play_start_sound()
@@ -355,6 +374,47 @@ class RunController(RunReadinessMixin):
         self.hexparty_text = hexparty_readings_text(readings)
         self.host.on_gauge_values_changed()
 
+    def report_glance_strip_values(
+        self, readings: list[GlanceStripReading]
+    ) -> None:
+        processor = self.keystroke_processor
+        self.router.post(lambda: self.show_glance_strip_values(processor, readings))
+
+    def show_glance_strip_values(
+        self,
+        processor: KeystrokeProcessor | None,
+        readings: list[GlanceStripReading],
+    ) -> None:
+        if (
+            not self.is_running
+            or processor is None
+            or processor is not self.keystroke_processor
+        ):
+            return
+        self.glance_strip_text = glance_strip_readings_text(readings)
+        self.host.on_gauge_values_changed()
+
+    def report_cycle_trace(self, traces: list[EventTrace]) -> None:
+        processor = self.keystroke_processor
+        self.router.post(lambda: self.show_cycle_trace(processor, traces))
+
+    def show_cycle_trace(
+        self, processor: KeystrokeProcessor | None, traces: list[EventTrace]
+    ) -> None:
+        if (
+            not self.is_running
+            or processor is None
+            or processor is not self.keystroke_processor
+        ):
+            return
+        self.cycle_traces = list(traces)
+        self.host.on_cycle_trace_changed()
+
+    def cycle_trace_lines(self) -> list[str]:
+        return cycle_trace_lines(
+            self.cycle_traces, show_profile=self.cycle_traces_show_profile
+        )
+
     def report_key_pressed(self, name: str, key: str) -> None:
         """processor 스레드에서 불린다. 누른 시각은 여기서 재고 표시는 메인 스레드에서 한다."""
         processor = self.keystroke_processor
@@ -367,7 +427,9 @@ class RunController(RunReadinessMixin):
         # 중지 뒤에 도착한 이전 실행의 입력은 버린다.
         if not self.is_running or processor is None or processor is not self.keystroke_processor:
             return
-        self.recent_inputs = push_recent_input(self.recent_inputs, name, key, at)
+        self.recent_inputs = push_recent_input(
+            self.recent_inputs, name, key, at, dry_run=self.dry_run
+        )
         self.host.on_recent_inputs_changed()
 
     def recent_input_lines(self) -> list[str]:
@@ -396,6 +458,7 @@ class RunController(RunReadinessMixin):
         self.reset_runtime_toggle_session()
         self.gauge_text = ""
         self.hexparty_text = ""
+        self.glance_strip_text = ""
         if shutting_down:
             return
         if platform.system() != "Darwin" or not self.settings.toggle_start_stop_mac:
